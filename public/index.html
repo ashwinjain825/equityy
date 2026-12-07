@@ -500,19 +500,34 @@
     </main>
   </div>
 
-  <!-- Authenticated Private SaaS Dashboard -->
-  <div id="dashboard-view" class="dashboard-shell view-enter" hidden>
+  <!-- Authenticated Multi-User SaaS Workspace -->
+  <div id="dashboard-view" class="workspace-shell view-enter" hidden>
     <header class="dash-header">
-      <div class="dash-container dash-header-inner">
+      <div class="workspace-header-inner">
         <div class="dash-brand-group">
+          <button
+            type="button"
+            id="mobile-nav-toggle"
+            class="btn-icon-only mobile-nav-toggle"
+            aria-label="Toggle navigation menu"
+            aria-expanded="false"
+            aria-controls="workspace-sidebar"
+          >
+            <span data-icon="menu"></span>
+          </button>
           <a href="/dashboard" class="brand-lockup" data-nav="dashboard" aria-label="Equitty dashboard">
             <img src="/resources/images/logo.png" alt="Equitty logo" class="brand-logo" width="32" height="31">
             <span class="brand-wordmark">Equitty</span>
           </a>
-          <span class="workspace-pill">Private Workspace</span>
+          <span class="workspace-pill">Portfolio Workspace</span>
         </div>
 
         <div class="dash-user-controls">
+          <button type="button" id="header-vault-btn" class="vault-status-btn" title="Encryption Vault status">
+            <span id="header-vault-icon" data-icon="lock"></span>
+            <span id="header-vault-label">Vault Locked</span>
+          </button>
+
           <div class="header-user-chip">
             <div id="header-avatar" class="avatar-sm" aria-hidden="true"></div>
             <div class="header-user-meta">
@@ -528,137 +543,75 @@
       </div>
     </header>
 
-    <main class="dash-container dash-main" tabindex="-1">
-      <section class="dash-hero" aria-labelledby="dash-welcome-heading">
-        <div>
-          <p class="dash-eyebrow">Authenticated Account</p>
-          <h1 id="dash-welcome-heading" class="dash-title">Welcome, <span id="dash-user-name">User</span></h1>
-          <p class="dash-subtitle">
-            Your workspace is active and isolated under your private account identifier.
-          </p>
+    <div class="workspace-body">
+      <aside id="workspace-sidebar" class="workspace-sidebar" aria-label="Workspace navigation">
+        <nav aria-label="Primary">
+          <ul class="sidebar-nav-list">
+            <li>
+              <a href="/dashboard" class="sidebar-nav-link" data-nav="dashboard">
+                <span data-icon="layout-dashboard"></span>
+                <span>Dashboard</span>
+              </a>
+            </li>
+            <li>
+              <a href="/customers" class="sidebar-nav-link" data-nav="customers">
+                <span data-icon="users"></span>
+                <span>Customers</span>
+              </a>
+            </li>
+            <li>
+              <a href="/ipos" class="sidebar-nav-link" data-nav="ipos">
+                <span data-icon="trending-up"></span>
+                <span>IPO Management</span>
+              </a>
+            </li>
+            <li>
+              <a href="/trading-accounts" class="sidebar-nav-link" data-nav="trading-accounts">
+                <span data-icon="briefcase"></span>
+                <span>Trading Accounts</span>
+              </a>
+            </li>
+            <li>
+              <a href="/fixed-deposits" class="sidebar-nav-link" data-nav="fixed-deposits">
+                <span data-icon="landmark"></span>
+                <span>Fixed Deposits</span>
+              </a>
+            </li>
+            <li>
+              <a href="/mutual-funds" class="sidebar-nav-link" data-nav="mutual-funds">
+                <span data-icon="pie-chart"></span>
+                <span>Mutual Funds</span>
+              </a>
+            </li>
+            <li>
+              <a href="/transactions" class="sidebar-nav-link" data-nav="transactions">
+                <span data-icon="arrow-left-right"></span>
+                <span>Transactions</span>
+              </a>
+            </li>
+            <li>
+              <a href="/reports" class="sidebar-nav-link" data-nav="reports">
+                <span data-icon="file-spreadsheet"></span>
+                <span>Reports</span>
+              </a>
+            </li>
+            <li>
+              <a href="/settings" class="sidebar-nav-link" data-nav="settings">
+                <span data-icon="settings"></span>
+                <span>Settings</span>
+              </a>
+            </li>
+          </ul>
+        </nav>
+
+        <div class="sidebar-footer-note">
+          <span data-icon="shield-check"></span>
+          <span>Isolated per-user data · AES-256-GCM KYC protection</span>
         </div>
-        <div class="dash-hero-actions">
-          <button type="button" id="open-edit-profile-btn" class="btn btn-secondary">
-            <span data-icon="pencil"></span>
-            <span>Edit profile</span>
-          </button>
-        </div>
-      </section>
+      </aside>
 
-      <div id="dash-banner" class="alert-banner" role="status" aria-live="polite" hidden></div>
-
-      <div id="verify-email-banner" class="verify-banner" hidden>
-        <div class="verify-banner-copy">
-          <span data-icon="mail"></span>
-          <div>
-            <strong>Verify your email address</strong>
-            <p>Confirm your email address to keep your account recovery and notifications active.</p>
-          </div>
-        </div>
-        <div class="verify-banner-actions">
-          <button type="button" id="resend-verify-btn" class="btn btn-secondary btn-sm">Resend link</button>
-          <button type="button" id="check-verify-btn" class="btn btn-ghost btn-sm">Refresh status</button>
-        </div>
-      </div>
-
-      <div class="dash-grid">
-        <!-- Profile Overview Card -->
-        <section class="dash-card" aria-labelledby="profile-card-heading">
-          <div class="card-head">
-            <div class="card-head-title">
-              <span class="card-icon" data-icon="user-check"></span>
-              <h2 id="profile-card-heading">Account Profile</h2>
-            </div>
-            <span id="profile-status-badge" class="badge badge-success">Completed</span>
-          </div>
-
-          <div class="profile-summary-head">
-            <div id="dash-avatar" class="avatar-lg" aria-hidden="true"></div>
-            <div>
-              <p id="dash-profile-display-name" class="profile-display-name"></p>
-              <p id="dash-profile-full-name" class="profile-full-name"></p>
-            </div>
-          </div>
-
-          <dl class="detail-list">
-            <div class="detail-row">
-              <dt>User ID</dt>
-              <dd class="detail-mono-group">
-                <code id="dash-account-id"></code>
-                <button type="button" id="copy-account-id-btn" class="btn-icon-only" aria-label="Copy User ID" title="Copy User ID">
-                  <span data-icon="copy"></span>
-                </button>
-              </dd>
-            </div>
-            <div class="detail-row">
-              <dt>Email address</dt>
-              <dd class="detail-email-group">
-                <span id="dash-email"></span>
-                <span id="dash-email-verified-pill" class="badge"></span>
-              </dd>
-            </div>
-            <div class="detail-row">
-              <dt>Age</dt>
-              <dd id="dash-age"></dd>
-            </div>
-            <div class="detail-row">
-              <dt>Date of birth</dt>
-              <dd id="dash-dob"></dd>
-            </div>
-            <div class="detail-row">
-              <dt>Timezone</dt>
-              <dd id="dash-timezone"></dd>
-            </div>
-          </dl>
-        </section>
-
-        <!-- Session & Security Isolation Card -->
-        <section class="dash-card" aria-labelledby="security-card-heading">
-          <div class="card-head">
-            <div class="card-head-title">
-              <span class="card-icon" data-icon="shield-check"></span>
-              <h2 id="security-card-heading">Session &amp; Data Isolation</h2>
-            </div>
-            <span class="badge badge-info">Enforced</span>
-          </div>
-
-          <p class="card-intro">
-            All account records are protected by Firebase Authentication tokens and server-side Firestore security rules scoped strictly to your UID.
-          </p>
-
-          <dl class="detail-list">
-            <div class="detail-row">
-              <dt>Sign-in provider</dt>
-              <dd id="dash-provider"></dd>
-            </div>
-            <div class="detail-row">
-              <dt>Auth UID scope</dt>
-              <dd><code id="dash-uid-scope"></code></dd>
-            </div>
-            <div class="detail-row">
-              <dt>Last sign-in</dt>
-              <dd id="dash-last-signin"></dd>
-            </div>
-            <div class="detail-row">
-              <dt>Account created</dt>
-              <dd id="dash-created-at"></dd>
-            </div>
-            <div class="detail-row">
-              <dt>Device session</dt>
-              <dd id="dash-session-persistence"></dd>
-            </div>
-          </dl>
-
-          <div class="card-footer-actions">
-            <button type="button" id="refresh-session-btn" class="btn btn-secondary btn-sm">
-              <span data-icon="refresh-cw"></span>
-              <span>Validate session token</span>
-            </button>
-            <span id="session-check-feedback" class="inline-feedback" role="status" aria-live="polite"></span>
-          </div>
-        </section>
-      </div>
-    </main>
+      <main id="workspace-outlet" class="workspace-main" tabindex="-1"></main>
+    </div>
   </div>
 
   <!-- Shared Screen-Reader Hint for Password Visibility Toggles -->

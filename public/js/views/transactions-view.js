@@ -1,0 +1,154 @@
+/**
+ * Consolidated Cross-Module Transactions View.
+ */
+
+import {
+  createDataTable,
+  createPageHeader,
+  el,
+  formatInr,
+  formatShortDate,
+  getToneForStatus,
+  statusBadge
+} from "/js/views/components.js";
+
+export function renderTransactionsView(container, state) {
+  let custFilter = container.dataset.txCust || "all";
+  let sourceFilter = container.dataset.txSource || "all";
+  let search = container.dataset.txSearch || "";
+
+  const combined = [];
+
+  for (const l of state.tradingLedger) {
+    combined.push({
+      date: l.date,
+      customerId: l.customerId,
+      customerName: l.customerName,
+      source: "Trading Ledger",
+      type: l.transactionType,
+      account: l.tradingAccountLabel,
+      debit: Number(l.debitAmount || 0),
+      credit: Number(l.creditAmount || 0),
+      ref: l.referenceNumber || l.ledgerCode,
+      notes: l.description || l.adjustmentReason || ""
+    });
+  }
+
+  for (const tx of state.ipoTransactions) {
+    combined.push({
+      date: tx.transactionDate,
+      customerId: tx.customerId,
+      customerName: tx.customerName,
+      source: "IPO Trade",
+      type: tx.transactionType,
+      account: `${tx.ipoName} · ${tx.tradingAccountLabel}`,
+      debit: tx.transactionType === "Buy" ? Number(tx.netAmount || 0) : 0,
+      credit: tx.transactionType === "Sell" ? Number(tx.netAmount || 0) : 0,
+      ref: tx.txCode,
+      notes: `${tx.quantity} shares @ ${formatInr(tx.pricePerShare)} (Brok: ${formatInr(tx.brokerage)})`
+    });
+  }
+
+  for (const r of state.ipoRefunds) {
+    combined.push({
+      date: r.refundDate,
+      customerId: r.customerId,
+      customerName: r.customerName,
+      source: "IPO Refund",
+      type: r.refundStatus,
+      account: `${r.ipoName} · ${r.bankAccountLabel}`,
+      debit: 0,
+      credit: Number(r.refundAmount || 0),
+      ref: r.referenceNumber || r.applicationNumber,
+      notes: r.notes || ""
+    });
+  }
+
+  const q = search.trim().toLowerCase();
+  const filtered = combined.filter((row) => {
+    if (custFilter !== "all" && row.customerId !== custFilter) return false;
+    if (sourceFilter !== "all" && row.source !== sourceFilter) return false;
+    if (!q) return true;
+    return (
+      String(row.customerName || "").toLowerCase().includes(q) ||
+      String(row.account || "").toLowerCase().includes(q) ||
+      String(row.ref || "").toLowerCase().includes(q) ||
+      String(row.notes || "").toLowerCase().includes(q)
+    );
+  });
+
+  container.replaceChildren(
+    createPageHeader({
+      eyebrow: "Consolidated Activity",
+      title: "Transactions",
+      subtitle: "Unified log across Trading Account Ledgers, IPO Buy/Sell trades, and IPO Bank Refunds."
+    }),
+    el(
+      "div",
+      { class: "dash-card" },
+      el(
+        "div",
+        { class: "toolbar-row" },
+        el(
+          "search",
+          { class: "search-box" },
+          el("input", {
+            type: "search",
+            placeholder: "Search customer, account, reference, or remarks…",
+            value: search,
+            onInput: (e) => {
+              container.dataset.txSearch = e.target.value;
+              renderTransactionsView(container, state);
+            }
+          })
+        ),
+        el(
+          "div",
+          { class: "toolbar-filters" },
+          el(
+            "select",
+            {
+              "aria-label": "Filter by customer",
+              onChange: (e) => {
+                container.dataset.txCust = e.target.value;
+                renderTransactionsView(container, state);
+              }
+            },
+            el("option", { value: "all", selected: custFilter === "all" }, "All Customers"),
+            state.customers.map((c) => el("option", { value: c.id, selected: custFilter === c.id }, c.displayName))
+          ),
+          el(
+            "select",
+            {
+              "aria-label": "Filter by module",
+              onChange: (e) => {
+                container.dataset.txSource = e.target.value;
+                renderTransactionsView(container, state);
+              }
+            },
+            ["all", "Trading Ledger", "IPO Trade", "IPO Refund"].map((s) =>
+              el("option", { value: s, selected: sourceFilter === s }, s === "all" ? "All Sources" : s)
+            )
+          )
+        )
+      ),
+      createDataTable({
+        id: "consolidated-tx-table",
+        caption: "Consolidated financial transactions",
+        rows: filtered,
+        initialSortKey: "date",
+        initialSortDir: "descending",
+        columns: [
+          { key: "date", label: "Date", render: (r) => formatShortDate(r.date) },
+          { key: "customerName", label: "Customer" },
+          { key: "source", label: "Source" },
+          { key: "type", label: "Type", render: (r) => statusBadge(r.type, getToneForStatus(r.type)) },
+          { key: "account", label: "Account / IPO" },
+          { key: "debit", label: "Debit", type: "number", align: "right", render: (r) => (r.debit > 0 ? el("span", { class: "text-danger-bold" }, formatInr(r.debit)) : "—") },
+          { key: "credit", label: "Credit", type: "number", align: "right", render: (r) => (r.credit > 0 ? el("span", { class: "text-success-bold" }, formatInr(r.credit)) : "—") },
+          { key: "ref", label: "Reference", render: (r) => el("code", {}, r.ref || "—") }
+        ]
+      })
+    )
+  );
+}

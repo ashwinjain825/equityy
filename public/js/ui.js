@@ -4,13 +4,21 @@
 
 import { createIcon } from "/js/icons.js";
 import { isValidHttpsUrl } from "/js/validation.js";
-import { ROUTES } from "/js/router.js";
+import { ROUTES, isWorkspaceRoute, parseWorkspacePath } from "/js/router.js";
 
 const ROUTE_TITLES = {
   [ROUTES.LOGIN]: "Equitty | Sign in",
   [ROUTES.SIGNUP]: "Equitty | Create account",
   [ROUTES.SETUP_PROFILE]: "Equitty | Complete your profile",
-  [ROUTES.DASHBOARD]: "Equitty | Dashboard"
+  [ROUTES.DASHBOARD]: "Equitty | Dashboard",
+  [ROUTES.CUSTOMERS]: "Equitty | Customers",
+  [ROUTES.IPOS]: "Equitty | IPO Management",
+  [ROUTES.TRADING_ACCOUNTS]: "Equitty | Trading Accounts",
+  [ROUTES.FIXED_DEPOSITS]: "Equitty | Fixed Deposits",
+  [ROUTES.MUTUAL_FUNDS]: "Equitty | Mutual Funds",
+  [ROUTES.TRANSACTIONS]: "Equitty | Transactions",
+  [ROUTES.REPORTS]: "Equitty | Reports",
+  [ROUTES.SETTINGS]: "Equitty | Settings"
 };
 
 export function hydrateStaticIcons(root = document) {
@@ -176,15 +184,25 @@ export function showActiveRouteView(route) {
   const railAuthCopy = document.getElementById("rail-auth-copy");
   const railSetupCopy = document.getElementById("rail-setup-copy");
 
+  const { route: baseRoute } = parseWorkspacePath(route);
   loadingView.hidden = true;
-  document.title = ROUTE_TITLES[route] || "Equitty";
+  document.title = ROUTE_TITLES[baseRoute] || "Equitty";
 
-  if (route === ROUTES.DASHBOARD) {
+  if (isWorkspaceRoute(route)) {
     authShell.hidden = true;
     loginView.hidden = true;
     signupView.hidden = true;
     setupView.hidden = true;
     dashboardView.hidden = false;
+
+    for (const link of document.querySelectorAll(".sidebar-nav-link")) {
+      const targetHref = link.getAttribute("href");
+      if (targetHref === baseRoute) {
+        link.setAttribute("aria-current", "page");
+      } else {
+        link.removeAttribute("aria-current");
+      }
+    }
     return;
   }
 

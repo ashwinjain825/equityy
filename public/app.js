@@ -1,15 +1,12 @@
 /**
  * Equitty Application Bootstrap
- * Coordinates multi-user session lifecycle, route guards, profile onboarding, and dashboard views.
+ * Coordinates multi-user session lifecycle, route guards, profile onboarding,
+ * Encryption Vault status, and all 9 portfolio management workspace views.
  */
 
 import {
-  getRememberMode,
-  getSessionExpirationDate,
   logoutUser,
-  refreshCurrentSession,
   requestPasswordReset,
-  resendVerificationEmail,
   signInWithEmail,
   signInWithGoogle,
   signUpWithEmail,
@@ -17,6 +14,7 @@ import {
 } from "/js/auth-service.js";
 import { DEV_CONFIG, isLocalhostOrigin } from "/dev-config.js";
 import { getAuthErrorMessage, getFirestoreErrorMessage } from "/js/auth-errors.js";
+import { createIcon } from "/js/icons.js";
 import {
   completeUserProfile,
   detectTimezone,
@@ -25,11 +23,28 @@ import {
   subscribeUserProfile,
   updateEditableProfile
 } from "/js/profile-service.js";
-import { ROUTES, resolveGuardedRoute, updateBrowserUrl } from "/js/router.js";
+import {
+  ROUTES,
+  isWorkspaceRoute,
+  parseWorkspacePath,
+  resolveGuardedRoute,
+  updateBrowserUrl
+} from "/js/router.js";
+import {
+  getVaultStatus,
+  loadVaultConfig,
+  lockVault,
+  resetVaultSession,
+  subscribeVaultStatus
+} from "/js/services/crypto-vault.js";
+import {
+  getPortfolioState,
+  startPortfolioSubscriptions,
+  stopPortfolioSubscriptions,
+  subscribePortfolioStore
+} from "/js/services/portfolio-store.js";
 import {
   clearBanner,
-  formatCalendarDate,
-  formatDateTime,
   hydrateStaticIcons,
   initDialogs,
   initPasswordToggles,
@@ -50,6 +65,15 @@ import {
   setFieldError,
   validateDobBounds
 } from "/js/validation.js";
+import { ensureVaultUnlocked } from "/js/views/components.js";
+import { renderCustomersView } from "/js/views/customers-view.js";
+import { renderFinancialDashboard } from "/js/views/dashboard-view.js";
+import { renderFixedDepositsView, renderMutualFundsView } from "/js/views/investments-view.js";
+import { renderIpoView } from "/js/views/ipo-view.js";
+import { renderReportsView } from "/js/views/reports-view.js";
+import { renderSettingsView } from "/js/views/settings-view.js";
+import { renderTradingView } from "/js/views/trading-view.js";
+import { renderTransactionsView } from "/js/views/transactions-view.js";
 
 const appState = {
   ready: false,
@@ -60,10 +84,11 @@ const appState = {
 };
 
 let unsubscribeProfile = null;
+let subscribedPortfolioUid = null;
 let populatedSetupUid = null;
 let googlePhotoCache = "";
 
-// DOM References
+// Auth & Setup DOM References
 const loginBanner = document.getElementById("login-banner");
 const loginForm = document.getElementById("login-form");
 const loginEmailInput = document.getElementById("login-email");
@@ -107,15 +132,14 @@ const forgotForm = document.getElementById("forgot-password-form");
 const forgotEmailInput = document.getElementById("forgot-email");
 const forgotSubmitBtn = document.getElementById("forgot-submit-btn");
 
-const dashBanner = document.getElementById("dash-banner");
-const verifyEmailBanner = document.getElementById("verify-email-banner");
-const resendVerifyBtn = document.getElementById("resend-verify-btn");
-const checkVerifyBtn = document.getElementById("check-verify-btn");
+// Workspace Shell DOM References
+const workspaceSidebar = document.getElementById("workspace-sidebar");
+const mobileNavToggle = document.getElementById("mobile-nav-toggle");
+const workspaceOutlet = document.getElementById("workspace-outlet");
 const dashSignOutBtn = document.getElementById("dash-signout-btn");
-const openEditProfileBtn = document.getElementById("open-edit-profile-btn");
-const copyAccountIdBtn = document.getElementById("copy-account-id-btn");
-const refreshSessionBtn = document.getElementById("refresh-session-btn");
-const sessionCheckFeedback = document.getElementById("session-check-feedback");
+const headerVaultBtn = document.getElementById("header-vault-btn");
+const headerVaultIcon = document.getElementById("header-vault-icon");
+const headerVaultLabel = document.getElementById("header-vault-label");
 
 const editDialog = document.getElementById("edit-profile-dialog");
 const editBanner = document.getElementById("edit-banner");
@@ -125,7 +149,7 @@ const editPhotoUrlInput = document.getElementById("edit-photo-url");
 const editTimezoneInput = document.getElementById("edit-timezone");
 const editSubmitBtn = document.getElementById("edit-submit-btn");
 
-// Validation Setup
+// Validation & UI Initialization
 hydrateStaticIcons();
 initPasswordToggles();
 initDialogs();
@@ -141,7 +165,6 @@ setFieldCustomValidator(setupAccountIdInput, (val) =>
   isValidAccountId(val) ? "" : "Generate a valid system User ID."
 );
 
-// Set max date on DOB to today
 setupDobInput.max = new Date().toISOString().split("T")[0];
 
 const validateLoginForm = bindFormValidation(loginForm);
@@ -149,6 +172,103 @@ const validateSignupForm = bindFormValidation(signupForm);
 const validateForgotForm = bindFormValidation(forgotForm);
 const validateSetupForm = bindFormValidation(setupForm);
 const validateEditForm = bindFormValidation(editForm);
+
+function openEditProfileModal() {
+  if (!appState.profile) return;
+  clearBanner(editBanner);
+  resetFormValidation(editForm);
+  editDisplayNameInput.value = appState.profile.displayName || "";
+  editPhotoUrlInput.value = appState.profile.photoURL || "";
+  editTimezoneInput.value = appState.profile.timezone || detectTimezone();
+  editDialog.showModal();
+}
+
+function renderWorkspaceHeader(user, profile) {
+  const displayName = profile.displayName || user.displayName || "Member";
+  renderAvatar(document.getElementById("header-avatar"), profile.photoURL || "", displayName);
+  document.getElementById("header-display-name").textContent = displayName;
+  document.getElementById("header-account-id").textContent = profile.accountId || "";
+}
+
+function updateVaultHeaderPill(vaultState = getVaultStatus()) {
+  if (!headerVaultBtn) return;
+  headerVaultBtn.dataset.unlocked = String(vaultState.unlocked);
+  if (vaultState.unlocked) {
+    headerVaultIcon.replaceChildren(createIcon("lock-open", 14));
+    headerVaultLabel.textContent = "Vault Unlocked";
+  } else if (vaultState.configured) {
+    headerVaultIcon.replaceChildren(createIcon("lock", 14));
+    headerVaultLabel.textContent = "Vault Locked";
+  } else {
+    headerVaultIcon.replaceChildren(createIcon("lock", 14));
+    headerVaultLabel.textContent = "Setup Vault";
+  }
+}
+
+subscribeVaultStatus(updateVaultHeaderPill);
+
+headerVaultBtn.addEventListener("click", async () => {
+  if (getVaultStatus().unlocked) {
+    lockVault();
+    renderWorkspaceOutlet();
+  } else {
+    const ok = await ensureVaultUnlocked();
+    if (ok) renderWorkspaceOutlet();
+  }
+});
+
+mobileNavToggle.addEventListener("click", () => {
+  const open = workspaceSidebar.classList.toggle("is-open");
+  mobileNavToggle.setAttribute("aria-expanded", String(open));
+});
+
+function closeMobileSidebar() {
+  workspaceSidebar.classList.remove("is-open");
+  mobileNavToggle.setAttribute("aria-expanded", "false");
+}
+
+function renderWorkspaceOutlet() {
+  if (!appState.user || !appState.profile || appState.profile.profileCompleted !== true) return;
+  if (!appState.currentRoute || !isWorkspaceRoute(appState.currentRoute)) return;
+
+  const { route, customerId } = parseWorkspacePath(appState.currentRoute);
+  const portfolioState = getPortfolioState();
+
+  switch (route) {
+    case ROUTES.DASHBOARD:
+      renderFinancialDashboard(workspaceOutlet, portfolioState, appState.user, appState.profile, navigateTo);
+      break;
+    case ROUTES.CUSTOMERS:
+      renderCustomersView(workspaceOutlet, portfolioState, navigateTo, customerId);
+      break;
+    case ROUTES.IPOS:
+      renderIpoView(workspaceOutlet, portfolioState);
+      break;
+    case ROUTES.TRADING_ACCOUNTS:
+      renderTradingView(workspaceOutlet, portfolioState);
+      break;
+    case ROUTES.FIXED_DEPOSITS:
+      renderFixedDepositsView(workspaceOutlet, portfolioState);
+      break;
+    case ROUTES.MUTUAL_FUNDS:
+      renderMutualFundsView(workspaceOutlet, portfolioState);
+      break;
+    case ROUTES.TRANSACTIONS:
+      renderTransactionsView(workspaceOutlet, portfolioState);
+      break;
+    case ROUTES.REPORTS:
+      renderReportsView(workspaceOutlet, portfolioState);
+      break;
+    case ROUTES.SETTINGS:
+      renderSettingsView(workspaceOutlet, portfolioState, appState.user, appState.profile, {
+        onOpenEditProfile: openEditProfileModal
+      });
+      break;
+    default:
+      renderFinancialDashboard(workspaceOutlet, portfolioState, appState.user, appState.profile, navigateTo);
+      break;
+  }
+}
 
 function navigateTo(targetPath, { replace = false } = {}) {
   appState.requestedPath = targetPath;
@@ -161,10 +281,13 @@ function navigateTo(targetPath, { replace = false } = {}) {
 
   if (isRouteChanged) {
     showActiveRouteView(resolved);
+    closeMobileSidebar();
     if (resolved === ROUTES.LOGIN) {
       clearBanner(signupBanner);
     } else if (resolved === ROUTES.SIGNUP) {
       clearBanner(loginBanner);
+    } else if (isWorkspaceRoute(resolved)) {
+      renderWorkspaceOutlet();
     }
   }
 }
@@ -178,6 +301,9 @@ function syncRoute() {
   if (isRouteChanged) {
     showActiveRouteView(resolved);
   }
+  if (isWorkspaceRoute(resolved)) {
+    renderWorkspaceOutlet();
+  }
 }
 
 window.addEventListener("popstate", () => {
@@ -189,15 +315,30 @@ for (const navEl of document.querySelectorAll("[data-nav]")) {
   navEl.addEventListener("click", (event) => {
     event.preventDefault();
     const target = navEl.dataset.nav;
+    const href = navEl.getAttribute("href");
     const routeMap = {
       login: ROUTES.LOGIN,
       signup: ROUTES.SIGNUP,
-      dashboard: ROUTES.DASHBOARD
+      dashboard: ROUTES.DASHBOARD,
+      customers: ROUTES.CUSTOMERS,
+      ipos: ROUTES.IPOS,
+      "trading-accounts": ROUTES.TRADING_ACCOUNTS,
+      "fixed-deposits": ROUTES.FIXED_DEPOSITS,
+      "mutual-funds": ROUTES.MUTUAL_FUNDS,
+      transactions: ROUTES.TRANSACTIONS,
+      reports: ROUTES.REPORTS,
+      settings: ROUTES.SETTINGS
     };
-    const nextPath = routeMap[target] || ROUTES.LOGIN;
-    navigateTo(nextPath);
+    navigateTo(routeMap[target] || href || ROUTES.LOGIN);
   });
 }
+
+// Re-render active workspace view when Firestore store updates (unless typing inside an open modal)
+subscribePortfolioStore(() => {
+  if (!document.querySelector("dialog[open]") && isWorkspaceRoute(appState.currentRoute)) {
+    renderWorkspaceOutlet();
+  }
+});
 
 // Live password requirement hints on signup
 signupPasswordInput.addEventListener("input", () => {
@@ -293,71 +434,19 @@ async function populateSetupForm(user) {
   }
 }
 
-function renderDashboard(user, profile) {
-  const displayName = profile.displayName || user.displayName || "Member";
-  const fullName = profile.fullName || displayName;
-  const photoURL = profile.photoURL || "";
-  const accountId = profile.accountId || "—";
-
-  renderAvatar(document.getElementById("header-avatar"), photoURL, displayName);
-  renderAvatar(document.getElementById("dash-avatar"), photoURL, displayName);
-
-  document.getElementById("header-display-name").textContent = displayName;
-  document.getElementById("header-account-id").textContent = accountId;
-
-  document.getElementById("dash-user-name").textContent = displayName;
-  document.getElementById("dash-profile-display-name").textContent = displayName;
-  document.getElementById("dash-profile-full-name").textContent = fullName;
-  document.getElementById("dash-account-id").textContent = accountId;
-  document.getElementById("dash-email").textContent = profile.email || user.email || "—";
-  document.getElementById("dash-age").textContent =
-    typeof profile.age === "number" ? `${profile.age} years` : "—";
-  document.getElementById("dash-dob").textContent = formatCalendarDate(profile.dateOfBirth);
-  document.getElementById("dash-timezone").textContent = profile.timezone || "UTC";
-
-  const verifiedPill = document.getElementById("dash-email-verified-pill");
-  const isVerified = Boolean(user.emailVerified);
-  verifiedPill.className = `badge ${isVerified ? "badge-success" : "badge-warning"}`;
-  verifiedPill.textContent = isVerified ? "Verified" : "Unverified";
-  verifyEmailBanner.hidden = isVerified;
-
-  const providerLabel =
-    profile.authProvider === "google.com" ? "Google OAuth 2.0" : "Email & Password";
-  document.getElementById("dash-provider").textContent = providerLabel;
-  document.getElementById("dash-uid-scope").textContent = `users/${user.uid}`;
-  document.getElementById("dash-last-signin").textContent = formatDateTime(
-    user.metadata?.lastSignInTime
-  );
-  document.getElementById("dash-created-at").textContent = formatDateTime(
-    user.metadata?.creationTime
-  );
-
-  const sessionPersistenceEl = document.getElementById("dash-session-persistence");
-  if (getRememberMode() === "session") {
-    sessionPersistenceEl.textContent = "Current browser session only";
-  } else {
-    sessionPersistenceEl.textContent = "Remembered for 30 days";
-    getSessionExpirationDate(user)
-      .then((expiryDate) => {
-        if (expiryDate && appState.user?.uid === user.uid) {
-          sessionPersistenceEl.textContent = `Remembered until ${formatDateTime(expiryDate)}`;
-        }
-      })
-      .catch(() => {});
-  }
-}
-
 function clearSensitiveDomState() {
   populatedSetupUid = null;
+  subscribedPortfolioUid = null;
   googlePhotoCache = "";
+  stopPortfolioSubscriptions();
+  resetVaultSession();
+  workspaceOutlet.replaceChildren();
   loginForm.reset();
   signupForm.reset();
   setupForm.reset();
   resetFormValidation(loginForm);
   resetFormValidation(signupForm);
   resetFormValidation(setupForm);
-  clearBanner(dashBanner);
-  sessionCheckFeedback.textContent = "";
 
   for (const li of signupPasswordRules.querySelectorAll("li[data-rule]")) {
     li.classList.remove("is-met");
@@ -509,38 +598,18 @@ setupForm.addEventListener("submit", async (event) => {
   }
 });
 
-// Dashboard Controls
+// Sign Out & Edit Profile
 async function handleSignOut() {
   if (unsubscribeProfile) {
     unsubscribeProfile();
     unsubscribeProfile = null;
   }
+  clearSensitiveDomState();
   await logoutUser();
 }
 
 setupSignOutBtn.addEventListener("click", handleSignOut);
 dashSignOutBtn.addEventListener("click", handleSignOut);
-
-copyAccountIdBtn.addEventListener("click", async () => {
-  const idText = appState.profile?.accountId;
-  if (!idText) return;
-  try {
-    await navigator.clipboard.writeText(idText);
-    showBanner(dashBanner, "success", `Copied User ID ${idText} to clipboard.`);
-  } catch {
-    showBanner(dashBanner, "info", `Your User ID is ${idText}.`);
-  }
-});
-
-openEditProfileBtn.addEventListener("click", () => {
-  if (!appState.profile) return;
-  clearBanner(editBanner);
-  resetFormValidation(editForm);
-  editDisplayNameInput.value = appState.profile.displayName || "";
-  editPhotoUrlInput.value = appState.profile.photoURL || "";
-  editTimezoneInput.value = appState.profile.timezone || detectTimezone();
-  editDialog.showModal();
-});
 
 editForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -555,62 +624,11 @@ editForm.addEventListener("submit", async (event) => {
       timezone: editTimezoneInput.value.trim()
     });
     editDialog.close("saved");
-    showBanner(dashBanner, "success", "Profile updated securely.");
+    renderWorkspaceOutlet();
   } catch (err) {
     showBanner(editBanner, "error", getFirestoreErrorMessage(err, err.message));
   } finally {
     setButtonLoading(editSubmitBtn, false);
-  }
-});
-
-resendVerifyBtn.addEventListener("click", async () => {
-  setButtonLoading(resendVerifyBtn, true, "Sending…");
-  try {
-    await resendVerificationEmail();
-    showBanner(dashBanner, "success", "Verification email sent. Check your inbox.");
-  } catch (err) {
-    showBanner(dashBanner, "error", getAuthErrorMessage(err));
-  } finally {
-    setButtonLoading(resendVerifyBtn, false);
-  }
-});
-
-checkVerifyBtn.addEventListener("click", async () => {
-  setButtonLoading(checkVerifyBtn, true, "Checking…");
-  try {
-    const refreshed = await refreshCurrentSession();
-    if (refreshed?.emailVerified && appState.profile) {
-      await updateEditableProfile(refreshed, {
-        displayName: appState.profile.displayName,
-        photoURL: appState.profile.photoURL,
-        timezone: appState.profile.timezone
-      });
-      renderDashboard(refreshed, appState.profile);
-      showBanner(dashBanner, "success", "Email verification confirmed.");
-    } else {
-      showBanner(dashBanner, "info", "Email is still unverified. Click the link in your inbox, then refresh.");
-    }
-  } catch (err) {
-    showBanner(dashBanner, "error", getAuthErrorMessage(err));
-  } finally {
-    setButtonLoading(checkVerifyBtn, false);
-  }
-});
-
-refreshSessionBtn.addEventListener("click", async () => {
-  setButtonLoading(refreshSessionBtn, true, "Validating…");
-  sessionCheckFeedback.textContent = "";
-  try {
-    const user = await refreshCurrentSession();
-    const tokenResult = await user?.getIdTokenResult();
-    if (tokenResult) {
-      sessionCheckFeedback.textContent = `Active · Expires ${formatDateTime(tokenResult.expirationTime)}`;
-    }
-  } catch (err) {
-    showBanner(dashBanner, "error", getAuthErrorMessage(err));
-  } finally {
-    setButtonLoading(refreshSessionBtn, false);
-    hydrateStaticIcons(refreshSessionBtn);
   }
 });
 
@@ -624,7 +642,6 @@ if (isLocalhostOrigin() && !DEV_CONFIG.allowLocalhostDev) {
       "Localhost development mode is disabled. Enable allowLocalhostDev in dev-config.js or open the production deployment.";
   }
 } else {
-  // Master Session Watcher
   watchSession(
     (user) => {
       if (unsubscribeProfile) {
@@ -651,7 +668,14 @@ if (isLocalhostOrigin() && !DEV_CONFIG.allowLocalhostDev) {
           if (!profile || profile.profileCompleted !== true) {
             populateSetupForm(user);
           } else {
-            renderDashboard(user, profile);
+            renderWorkspaceHeader(user, profile);
+            if (subscribedPortfolioUid !== user.uid) {
+              subscribedPortfolioUid = user.uid;
+              loadVaultConfig(user.uid).catch(() => {});
+              startPortfolioSubscriptions(user.uid, (err) => {
+                console.error("Portfolio subscription error:", err);
+              });
+            }
           }
           syncRoute();
         },
