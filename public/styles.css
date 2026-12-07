@@ -710,6 +710,15 @@
     color: var(--color-success);
   }
 
+  .badge[hidden] {
+    display: none;
+  }
+
+  #header-admin-badge {
+    cursor: pointer;
+    font-family: inherit;
+  }
+
   .badge-info {
     background-color: var(--color-info-bg);
     border-color: var(--color-info-border);

@@ -3,6 +3,7 @@
  * Computes all 8 summary cards and operational widgets directly from user-owned records.
  */
 
+import { isAdminUser } from "/js/auth-service.js";
 import { ROUTES } from "/js/router.js";
 import {
   computeApplicationPendingRefund,
@@ -279,6 +280,9 @@ export function renderFinancialDashboard(container, state, user, profile, naviga
       title: `Welcome, ${profile?.displayName || user?.displayName || "Member"}`,
       subtitle: "Consolidated multi-customer portfolio overview calculated directly from your private records.",
       actions: [
+        ...(isAdminUser(user)
+          ? [el("button", { type: "button", class: "btn btn-secondary", onClick: () => navigate(ROUTES.ADMIN) }, "Admin Users")]
+          : []),
         el("button", { type: "button", class: "btn btn-secondary", onClick: () => navigate(ROUTES.CUSTOMERS) }, "Manage Customers"),
         el("button", { type: "button", class: "btn btn-primary", onClick: () => navigate(ROUTES.IPOS) }, "IPO Workspace")
       ]

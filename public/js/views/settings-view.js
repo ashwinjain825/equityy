@@ -3,7 +3,7 @@
  */
 
 import { createIcon } from "/js/icons.js";
-import { getRememberMode, getSessionExpirationDate, refreshCurrentSession, resendVerificationEmail } from "/js/auth-service.js";
+import { getRememberMode, getSessionExpirationDate, isAdminUser, refreshCurrentSession, resendVerificationEmail } from "/js/auth-service.js";
 import { getVaultStatus, lockVault } from "/js/services/crypto-vault.js";
 import { saveBrokeragePreferences } from "/js/services/portfolio-store.js";
 import { formatCalendarDate, formatDateTime, renderAvatar } from "/js/ui.js";
@@ -106,46 +106,48 @@ export function renderSettingsView(container, state, user, profile, { onOpenEdit
       ]
     }),
     feedback,
-    !user.emailVerified
-      ? el(
-          "div",
-          { class: "verify-banner" },
+    ...(!user.emailVerified
+      ? [
           el(
             "div",
-            { class: "verify-banner-copy" },
-            createIcon("mail", 18),
-            el("div", {}, el("strong", {}, "Verify your email address"), el("p", {}, "Confirm your email address to keep recovery active."))
-          ),
-          el(
-            "div",
-            { class: "verify-banner-actions" },
+            { class: "verify-banner" },
             el(
-              "button",
-              {
-                type: "button",
-                class: "btn btn-secondary btn-sm",
-                onClick: async () => {
-                  await resendVerificationEmail();
-                  showSettingsMsg("success", "Verification link sent.");
-                }
-              },
-              "Resend link"
+              "div",
+              { class: "verify-banner-copy" },
+              createIcon("mail", 18),
+              el("div", {}, el("strong", {}, "Verify your email address"), el("p", {}, "Confirm your email address to keep recovery active."))
             ),
             el(
-              "button",
-              {
-                type: "button",
-                class: "btn btn-ghost btn-sm",
-                onClick: async () => {
-                  await refreshCurrentSession();
-                  showSettingsMsg("info", user.emailVerified ? "Email verified." : "Still unverified.");
-                }
-              },
-              "Refresh status"
+              "div",
+              { class: "verify-banner-actions" },
+              el(
+                "button",
+                {
+                  type: "button",
+                  class: "btn btn-secondary btn-sm",
+                  onClick: async () => {
+                    await resendVerificationEmail();
+                    showSettingsMsg("success", "Verification link sent.");
+                  }
+                },
+                "Resend link"
+              ),
+              el(
+                "button",
+                {
+                  type: "button",
+                  class: "btn btn-ghost btn-sm",
+                  onClick: async () => {
+                    await refreshCurrentSession();
+                    showSettingsMsg("info", user.emailVerified ? "Email verified." : "Still unverified.");
+                  }
+                },
+                "Refresh status"
+              )
             )
           )
-        )
-      : null,
+        ]
+      : []),
     el(
       "div",
       { class: "dash-grid" },
@@ -163,6 +165,12 @@ export function renderSettingsView(container, state, user, profile, { onOpenEdit
           "dl",
           { class: "detail-list" },
           el("div", { class: "detail-row" }, el("dt", {}, "User ID"), el("dd", {}, el("code", {}, profile.accountId))),
+          el(
+            "div",
+            { class: "detail-row" },
+            el("dt", {}, "Role"),
+            el("dd", {}, statusBadge(isAdminUser(user) ? "Admin" : "Member", isAdminUser(user) ? "info" : "neutral"))
+          ),
           el("div", { class: "detail-row" }, el("dt", {}, "Email"), el("dd", {}, profile.email, " ", statusBadge(user.emailVerified ? "Verified" : "Unverified", user.emailVerified ? "success" : "warning"))),
           el("div", { class: "detail-row" }, el("dt", {}, "Age"), el("dd", {}, `${profile.age} years`)),
           el("div", { class: "detail-row" }, el("dt", {}, "Date of birth"), el("dd", {}, formatCalendarDate(profile.dateOfBirth))),

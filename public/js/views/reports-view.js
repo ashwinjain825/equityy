@@ -10,6 +10,7 @@ import {
   buildBankExportRows,
   buildCustomerExportRows,
   exportDatasetToExcel,
+  parseCsvWorkbookText,
   parseWorkbookFile
 } from "/js/services/excel-service.js";
 import { saveCustomer, saveIpoMaster } from "/js/services/portfolio-store.js";
@@ -143,6 +144,7 @@ export function renderReportsView(container, state) {
   // Excel Importer State inside reports view
   const importHost = el("div", { class: "import-workspace" });
   let parsedWorkbook = null;
+  let pastedCsvText = "";
   let targetEntity = "customers";
   let columnMapping = {};
   let previewResult = null;
@@ -164,6 +166,16 @@ export function renderReportsView(container, state) {
     return safeHeaders.find((h) => candidates.some((c) => norm(h).includes(c))) || "";
   }
 
+  function applyParsedWorkbook(parsed) {
+    parsedWorkbook = parsed;
+    previewResult = null;
+    columnMapping = {};
+    for (const f of IMPORT_SCHEMAS[targetEntity].fields) {
+      columnMapping[f.key] = guessColumn(parsedWorkbook.headers, f.key);
+    }
+    renderImportWorkspace();
+  }
+
   function renderImportWorkspace() {
     importHost.replaceChildren();
 
@@ -175,18 +187,23 @@ export function renderReportsView(container, state) {
         const file = e.target.files?.[0];
         if (!file) return;
         try {
-          parsedWorkbook = await parseWorkbookFile(file);
-          previewResult = null;
-          columnMapping = {};
-          for (const f of IMPORT_SCHEMAS[targetEntity].fields) {
-            columnMapping[f.key] = guessColumn(parsedWorkbook.headers, f.key);
-          }
-          renderImportWorkspace();
+          applyParsedWorkbook(await parseWorkbookFile(file));
         } catch (err) {
           showExportMsg("error", err?.message || "Failed to parse workbook.");
         }
       }
     });
+
+    const csvTextarea = el("textarea", {
+      id: "excel-import-csv-text",
+      rows: "5",
+      placeholder: 'Paste raw CSV rows here (header + rows), e.g. "id","name","dob","aadhaar","pan","email","email_mob","password"...',
+      value: pastedCsvText,
+      onInput: (e) => {
+        pastedCsvText = e.target.value;
+      }
+    });
+    csvTextarea.value = pastedCsvText;
 
     const entitySelect = el(
       "select",
@@ -194,13 +211,11 @@ export function renderReportsView(container, state) {
         id: "excel-import-entity",
         onChange: (e) => {
           targetEntity = e.target.value;
-          previewResult = null;
           if (parsedWorkbook) {
-            columnMapping = {};
-            for (const f of IMPORT_SCHEMAS[targetEntity].fields) {
-              columnMapping[f.key] = guessColumn(parsedWorkbook.headers, f.key);
-            }
+            applyParsedWorkbook(parsedWorkbook);
+            return;
           }
+          previewResult = null;
           renderImportWorkspace();
         }
       },
@@ -215,6 +230,33 @@ export function renderReportsView(container, state) {
         { class: "form-grid-2" },
         el("div", { class: "field" }, el("label", { for: "excel-import-entity" }, "Target Module"), entitySelect),
         el("div", { class: "field" }, el("label", { for: "excel-import-file" }, "Upload Excel / CSV Workbook"), fileInput)
+      ),
+      el(
+        "div",
+        { class: "field", style: "margin-top: 0.75rem;" },
+        el("label", { for: "excel-import-csv-text" }, "Or Paste CSV Data Directly"),
+        csvTextarea,
+        el(
+          "div",
+          { class: "table-actions", style: "margin-top: 0.5rem;" },
+          el(
+            "button",
+            {
+              type: "button",
+              id: "btn-parse-csv-text",
+              class: "btn btn-secondary",
+              onClick: () => {
+                try {
+                  exportFeedback.hidden = true;
+                  applyParsedWorkbook(parseCsvWorkbookText(pastedCsvText));
+                } catch (err) {
+                  showExportMsg("error", err?.message || "Failed to parse pasted CSV text.");
+                }
+              }
+            },
+            "Load Pasted CSV"
+          )
+        )
       )
     );
 
@@ -231,18 +273,20 @@ export function renderReportsView(container, state) {
         { class: "field-hint" },
         `Loaded sheet "${parsedWorkbook.sheetName}" with ${parsedWorkbook.records.length} row(s) and ${parsedWorkbook.headers.length} column(s). Map columns below and preview before importing.`
       ),
-      ignoredSecretCols.length
-        ? el(
-            "div",
-            { class: "alert-banner", "data-tone": "info" },
-            createIcon("shield-check", 17),
+      ...(ignoredSecretCols.length
+        ? [
             el(
-              "span",
-              {},
-              `Security policy: Excluded credential column(s) (${ignoredSecretCols.join(", ")}) — passwords, PINs, and CVVs are never imported.`
+              "div",
+              { class: "alert-banner", "data-tone": "info" },
+              createIcon("shield-check", 17),
+              el(
+                "span",
+                {},
+                `Security policy: Excluded credential column(s) (${ignoredSecretCols.join(", ")}) — passwords, PINs, and CVVs are never imported.`
+              )
             )
-          )
-        : null
+          ]
+        : [])
     );
 
     const schema = IMPORT_SCHEMAS[targetEntity];
@@ -453,19 +497,21 @@ export function renderReportsView(container, state) {
           statusBadge(`${previewResult.issues.filter((i) => i.status === "Duplicate").length} Duplicates Skipped`, "warning"),
           statusBadge(`${previewResult.issues.filter((i) => i.status === "Error").length} Validation Errors`, "error")
         ),
-        previewResult.issues.length
-          ? createDataTable({
-              id: "import-issues-table",
-              caption: "Excel import validation and duplicate report",
-              rows: previewResult.issues,
-              pageSize: 8,
-              columns: [
-                { key: "row", label: "Row #", type: "number" },
-                { key: "status", label: "Result", render: (r) => statusBadge(r.status, r.status === "Duplicate" ? "warning" : "error") },
-                { key: "message", label: "Details" }
-              ]
-            })
-          : null,
+        ...(previewResult.issues.length
+          ? [
+              createDataTable({
+                id: "import-issues-table",
+                caption: "Excel import validation and duplicate report",
+                rows: previewResult.issues,
+                pageSize: 8,
+                columns: [
+                  { key: "row", label: "Row #", type: "number" },
+                  { key: "status", label: "Result", render: (r) => statusBadge(r.status, r.status === "Duplicate" ? "warning" : "error") },
+                  { key: "message", label: "Details" }
+                ]
+              })
+            ]
+          : []),
         el("div", { class: "button-row" }, confirmImportBtn)
       );
     }

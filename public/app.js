@@ -195,6 +195,10 @@ function renderWorkspaceHeader(user, profile) {
   if (adminNav) {
     adminNav.hidden = !isAdminUser(user);
   }
+  const adminBadge = document.getElementById("header-admin-badge");
+  if (adminBadge) {
+    adminBadge.hidden = !isAdminUser(user);
+  }
 }
 
 function updateVaultHeaderPill(vaultState = getVaultStatus()) {

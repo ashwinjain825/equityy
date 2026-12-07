@@ -119,7 +119,7 @@ export async function buildBankExportRows(bankAccounts, includeUnmasked) {
   return rows;
 }
 
-function parseCsvText(text) {
+export function parseCsvText(text) {
   const rows = [];
   let row = [];
   let cell = "";
@@ -171,6 +171,18 @@ function parseCsvText(text) {
     return obj;
   });
   return { headers, records };
+}
+
+export function parseCsvWorkbookText(text) {
+  const parsed = parseCsvText(String(text || "").trim());
+  if (!parsed.headers.length || !parsed.records.length) {
+    throw new Error("CSV text must include a header row and at least one data row.");
+  }
+  return {
+    sheetName: "Pasted CSV",
+    headers: parsed.headers,
+    records: parsed.records
+  };
 }
 
 export async function parseWorkbookFile(file) {
