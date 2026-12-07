@@ -21,9 +21,15 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
 import { auth } from "/firebase-config.js";
 
+export const ADMIN_EMAIL = "ashwinjain825@gmail.com";
 export const REMEMBER_DURATION_DAYS = 30;
 export const REMEMBER_DURATION_MS = REMEMBER_DURATION_DAYS * 24 * 60 * 60 * 1000;
 const REMEMBER_PREF_KEY = "equitty_remember_mode";
+
+export function isAdminUser(user) {
+  if (!user?.email) return false;
+  return Boolean(user.emailVerified) && String(user.email).trim().toLowerCase() === ADMIN_EMAIL;
+}
 
 function saveRememberMode(rememberMe) {
   try {

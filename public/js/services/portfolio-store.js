@@ -19,6 +19,7 @@ import {
   writeBatch
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import { auth, db } from "/firebase-config.js";
+import { isAdminUser } from "/js/auth-service.js";
 import { recordAuditEvent } from "/js/services/audit-service.js";
 import {
   encryptSensitiveValue,
@@ -73,6 +74,7 @@ const initialState = () => ({
   fixedDeposits: [],
   mutualFunds: [],
   auditLogs: [],
+  adminDirectory: [],
   preferences: {
     defaultBrokerageType: "flat",
     defaultBrokerageValue: 20,
@@ -142,9 +144,18 @@ export function startPortfolioSubscriptions(uid, onError) {
     const unsub = onSnapshot(
       q,
       (snap) => {
+        let items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        if (name === "customers") {
+          items.sort((a, b) => {
+            const aOrder = typeof a.sortOrder === "number" ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+            const bOrder = typeof b.sortOrder === "number" ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+            if (aOrder !== bOrder) return aOrder - bOrder;
+            return String(a.customerCode || "").localeCompare(String(b.customerCode || ""), undefined, { numeric: true });
+          });
+        }
         storeState = {
           ...storeState,
-          [name]: snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+          [name]: items
         };
         readyFlags.add(name);
         if (readyFlags.size === collections.length) {
@@ -173,6 +184,21 @@ export function startPortfolioSubscriptions(uid, onError) {
     () => {}
   );
   unsubscribers.push(prefUnsub);
+
+  if (isAdminUser(auth.currentUser)) {
+    const adminUnsub = onSnapshot(
+      query(collection(db, "userDirectory"), orderBy("createdAt", "desc")),
+      (snap) => {
+        storeState = {
+          ...storeState,
+          adminDirectory: snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        };
+        emitStore();
+      },
+      () => {}
+    );
+    unsubscribers.push(adminUnsub);
+  }
 }
 
 // ---------- Customers ----------
@@ -181,7 +207,8 @@ export async function saveCustomer(input, existingCustomer = null) {
   const uid = requireOwnerUid();
   const fullName = String(input.fullName || "").trim();
   const displayName = String(input.displayName || "").trim();
-  const dateOfBirth = String(input.dateOfBirth || "").trim();
+  const dateOfBirthRaw = String(input.dateOfBirth || "").trim();
+  const dateOfBirth = dateOfBirthRaw === "0000-00-00" ? "" : dateOfBirthRaw;
   const mobile = String(input.mobile || "").trim();
   const email = String(input.email || "").trim().toLowerCase();
   const address = String(input.address || "").trim();
@@ -195,9 +222,12 @@ export async function saveCustomer(input, existingCustomer = null) {
     throw new Error("Customer short/display name must be between 2 and 50 characters.");
   }
 
-  const calculatedAge = calculateAgeFromDob(dateOfBirth);
-  if (calculatedAge === null || calculatedAge < 0 || calculatedAge > 120) {
-    throw new Error("Enter a valid Date of Birth.");
+  let calculatedAge = null;
+  if (dateOfBirth) {
+    calculatedAge = calculateAgeFromDob(dateOfBirth);
+    if (calculatedAge === null || calculatedAge < 0 || calculatedAge > 120) {
+      throw new Error("Enter a valid Date of Birth.");
+    }
   }
 
   const rawAadhaar = normalizeAadhaar(input.aadhaar);
@@ -233,9 +263,18 @@ export async function saveCustomer(input, existingCustomer = null) {
     panEnc = null;
   }
 
+  const customCode = String(input.customerCode || "").trim().toUpperCase();
+  const sortOrder =
+    typeof input.sortOrder === "number" && Number.isFinite(input.sortOrder)
+      ? Math.trunc(input.sortOrder)
+      : typeof existingCustomer?.sortOrder === "number"
+        ? existingCustomer.sortOrder
+        : null;
+
   const payload = {
     ownerUid: uid,
-    customerCode: existingCustomer?.customerCode || generateCode("CUST"),
+    customerCode: existingCustomer?.customerCode || customCode || generateCode("CUST"),
+    sortOrder,
     fullName,
     displayName,
     photoURL,

@@ -31,6 +31,23 @@ service cloud.firestore {
     //   - createdAt: timestamp (required, immutable, == request.time on create)
     //   - updatedAt: timestamp (required, == request.time on create and update)
     //
+    // Collection: userDirectory
+    // Document ID: {userId} (must match Firebase Auth UID)
+    // Access: Non-private administrative summary only (no raw email, DOB, or PII).
+    //         Owner or verified admin read; owner-only create/update; delete forbidden.
+    // Fields:
+    //   - uid: string (required, immutable, == userId)
+    //   - accountId: string (required, immutable, matches ^EQ-[A-Z2-9]{8}$)
+    //   - displayName: string (required, 1..50 chars)
+    //   - maskedEmail: string (required, 'hidden' or masked prefix***@domain, 4..254 chars)
+    //   - authProvider: string (required, 'google.com' | 'password')
+    //   - emailVerified: bool (required)
+    //   - profileCompleted: bool (required)
+    //   - role: string (required, 'member' | 'admin'; 'admin' restricted to isAdmin())
+    //   - timezone: string (required, 2..64 chars)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - lastActiveAt: timestamp (required, == request.time on create and update)
+    //
     // Collection: accountIds
     // Document ID: {accountId} (matches ^EQ-[A-Z2-9]{8}$)
     // Access: Non-PII uniqueness registry. Authenticated single-doc get only
@@ -56,6 +73,8 @@ service cloud.firestore {
     // Subcollection: users/{userId}/customers
     // Document ID: {customerId}
     // Access: Owner-only CRUD. Encrypted Aadhaar/PAN blobs only ({ iv, ct, v } or null).
+    //         sortOrder (null or int 0..1000000), optional dateOfBirth ("" or YYYY-MM-DD),
+    //         optional age (null or int 0..120), optional mobile ("" or 1..15 chars).
     //
     // Subcollection: users/{userId}/bankAccounts
     // Document ID: {bankAccountId}
@@ -222,6 +241,15 @@ service cloud.firestore {
         request.auth.token.email_verified == true;
     }
 
+    // Check whether the caller is the designated verified platform admin
+    function isAdmin() {
+      return isAuthenticated() &&
+        isTokenEmailVerified() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'ashwinjain825@gmail.com';
+    }
+
     // Validate AES-256-GCM encrypted payload map { iv, ct, v }
     function isValidEncryptedBlob(blob) {
       return blob is map &&
@@ -294,6 +322,38 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidUserDirectory(data, userId) {
+      let allowedFields = [
+        'uid',
+        'accountId',
+        'displayName',
+        'maskedEmail',
+        'authProvider',
+        'emailVerified',
+        'profileCompleted',
+        'role',
+        'timezone',
+        'createdAt',
+        'lastActiveAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.uid is string &&
+        data.uid == userId &&
+        isValidAccountId(data.accountId) &&
+        isStringInRange(data.displayName, 1, 50) &&
+        isStringInRange(data.maskedEmail, 4, 254) &&
+        (data.maskedEmail == 'hidden' || data.maskedEmail.matches("^[^@]{1,2}\\*\\*\\*@[^@]+$")) &&
+        data.authProvider in ['google.com', 'password'] &&
+        data.emailVerified is bool &&
+        data.profileCompleted is bool &&
+        data.role in ['member', 'admin'] &&
+        isStringInRange(data.timezone, 2, 64) &&
+        data.createdAt is timestamp &&
+        data.lastActiveAt is timestamp &&
+        data.lastActiveAt == request.time;
+    }
+
     function isValidAccountIdReservation(data) {
       let allowedFields = ['ownerUid', 'createdAt'];
       return hasOnlyAllowedFields(allowedFields) &&
@@ -335,6 +395,7 @@ service cloud.firestore {
       let allowedFields = [
         'ownerUid',
         'customerCode',
+        'sortOrder',
         'fullName',
         'displayName',
         'photoURL',
@@ -357,19 +418,18 @@ service cloud.firestore {
         data.ownerUid is string &&
         data.ownerUid == userId &&
         isStringInRange(data.customerCode, 4, 30) &&
+        (data.sortOrder == null || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000000)) &&
         isStringInRange(data.fullName, 2, 100) &&
         isStringInRange(data.displayName, 2, 50) &&
         data.photoURL is string &&
         (data.photoURL == '' || isValidHttpsUrl(data.photoURL)) &&
-        isValidCalendarDate(data.dateOfBirth) &&
-        data.age is int &&
-        data.age >= 0 &&
-        data.age <= 120 &&
+        isValidOptionalCalendarDate(data.dateOfBirth) &&
+        (data.age == null || (data.age is int && data.age >= 0 && data.age <= 120)) &&
         isBoundedString(data.aadhaarMasked, 24) &&
         (data.aadhaarEnc == null || isValidEncryptedBlob(data.aadhaarEnc)) &&
         isBoundedString(data.panMasked, 20) &&
         (data.panEnc == null || isValidEncryptedBlob(data.panEnc)) &&
-        isStringInRange(data.mobile, 5, 20) &&
+        isBoundedString(data.mobile, 15) &&
         isValidOptionalEmail(data.email) &&
         isBoundedString(data.address, 500) &&
         isBoundedString(data.notes, 1000) &&
@@ -1192,6 +1252,24 @@ service cloud.firestore {
           areImmutableFieldsUnchanged(['ownerUid']);
         allow delete: if false;
       }
+    }
+
+    // Non-private administrative user directory (owner or verified admin read; owner write)
+    match /userDirectory/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+
+      allow create: if isOwner(userId) &&
+        isValidUserDirectory(request.resource.data, userId) &&
+        (request.resource.data.role == 'member' || (isAdmin() && request.resource.data.role == 'admin')) &&
+        request.resource.data.createdAt == request.time;
+
+      allow update: if isOwner(userId) &&
+        isValidUserDirectory(request.resource.data, userId) &&
+        areImmutableFieldsUnchanged(['uid', 'accountId', 'createdAt']) &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        (request.resource.data.role == resource.data.role || (isAdmin() && request.resource.data.role == 'admin'));
+
+      allow delete: if false;
     }
 
     // Atomic User ID uniqueness registry (no PII; single-doc collision check only)

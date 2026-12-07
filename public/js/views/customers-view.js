@@ -89,13 +89,13 @@ function openCustomerModal(existing = null) {
         label: "Date of Birth",
         type: "date",
         value: existing?.dateOfBirth || "",
-        required: true,
+        required: false,
         attrs: { max: new Date().toISOString().split("T")[0] }
       });
       const agePreviewF = createField({
         id: "cust-age",
         label: "Calculated Age",
-        value: existing?.age !== undefined ? `${existing.age} years` : "—",
+        value: typeof existing?.age === "number" ? `${existing.age} years` : "—",
         attrs: { readonly: true }
       });
       const aadhaarF = createField({
@@ -117,7 +117,7 @@ function openCustomerModal(existing = null) {
         label: "Mobile Number",
         type: "tel",
         value: existing?.mobile || "",
-        required: true,
+        required: false,
         attrs: { maxlength: "15", placeholder: "+91 9876543210" }
       });
       const emailF = createField({
@@ -164,7 +164,7 @@ function openCustomerModal(existing = null) {
 
       setFieldCustomValidator(aadhaarInput, (v) => (isValidAadhaar(v) ? "" : "Enter a valid 12-digit Aadhaar number."));
       setFieldCustomValidator(panInput, (v) => (isValidPan(v) ? "" : "Enter a valid 10-character PAN (e.g. ABCDE1234F)."));
-      setFieldCustomValidator(mobileInput, (v) => (isValidMobile(v) ? "" : "Enter a valid mobile number (10–15 digits)."));
+      setFieldCustomValidator(mobileInput, (v) => (!v.trim() || isValidMobile(v) ? "" : "Enter a valid mobile number (10–15 digits)."));
       setFieldCustomValidator(photoInput, (v) => (isValidHttpsUrl(v) ? "" : "Enter a valid https:// image URL."));
 
       const submitBtn = el("button", { type: "submit", class: "btn btn-primary" }, existing ? "Save Customer" : "Create Customer");
@@ -766,7 +766,7 @@ function renderCustomerDetail(container, customerId, state, navigate) {
               el("div", { class: "detail-row" }, el("dt", {}, "Full Name"), el("dd", {}, customer.fullName)),
               el("div", { class: "detail-row" }, el("dt", {}, "Display Name"), el("dd", {}, customer.displayName)),
               el("div", { class: "detail-row" }, el("dt", {}, "Date of Birth"), el("dd", {}, formatShortDate(customer.dateOfBirth))),
-              el("div", { class: "detail-row" }, el("dt", {}, "Age"), el("dd", {}, `${customer.age} years`)),
+              el("div", { class: "detail-row" }, el("dt", {}, "Age"), el("dd", {}, typeof customer.age === "number" ? `${customer.age} years` : "Not provided")),
               renderSensitiveFieldRow("Aadhaar Number", customer.aadhaarMasked, customer.aadhaarEnc, "Aadhaar"),
               renderSensitiveFieldRow("PAN Number", customer.panMasked, customer.panEnc, "PAN")
             )
@@ -1090,7 +1090,8 @@ export function renderCustomersView(container, state, navigate, customerId = nul
         id: "customers-table",
         caption: "Managed customers directory",
         rows: filtered,
-        initialSortKey: "displayName",
+        initialSortKey: null,
+        pageSize: 25,
         emptyTitle: state.customers.length ? "No matching customers" : "No customers yet",
         emptyDescription: state.customers.length
           ? "Try clearing your search query or switching the status filter."

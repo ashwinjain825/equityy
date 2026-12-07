@@ -18,7 +18,8 @@ const ROUTE_TITLES = {
   [ROUTES.MUTUAL_FUNDS]: "Equitty | Mutual Funds",
   [ROUTES.TRANSACTIONS]: "Equitty | Transactions",
   [ROUTES.REPORTS]: "Equitty | Reports",
-  [ROUTES.SETTINGS]: "Equitty | Settings"
+  [ROUTES.SETTINGS]: "Equitty | Settings",
+  [ROUTES.ADMIN]: "Equitty | Admin Users"
 };
 
 export function hydrateStaticIcons(root = document) {

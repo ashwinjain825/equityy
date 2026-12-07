@@ -9,10 +9,12 @@ import {
   onSnapshot,
   runTransaction,
   serverTimestamp,
+  setDoc,
   updateDoc
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import { updateProfile } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
 import { db } from "/firebase-config.js";
+import { isAdminUser } from "/js/auth-service.js";
 import { isValidAccountId, isValidHttpsUrl } from "/js/validation.js";
 
 const ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -157,7 +159,48 @@ export async function completeUserProfile(user, input) {
     // Non-fatal: Firestore profile is authoritative
   }
 
-  return getUserProfile(user.uid);
+  const savedProfile = await getUserProfile(user.uid);
+  await syncUserDirectoryEntry(user, savedProfile).catch(() => {});
+  return savedProfile;
+}
+
+export function maskEmailForDirectory(email) {
+  const clean = String(email || "").trim().toLowerCase();
+  const at = clean.indexOf("@");
+  if (at <= 0) return "hidden";
+  const local = clean.slice(0, at);
+  const domain = clean.slice(at + 1);
+  const prefix = local.slice(0, Math.min(2, local.length));
+  return `${prefix}***@${domain}`;
+}
+
+export async function syncUserDirectoryEntry(user, profile) {
+  if (!user?.uid || !profile?.accountId) return;
+  const dirRef = doc(db, "userDirectory", user.uid);
+  const existing = await getDoc(dirRef).catch(() => null);
+  const role = isAdminUser(user) ? "admin" : "member";
+
+  const payload = {
+    uid: user.uid,
+    accountId: profile.accountId,
+    displayName: String(profile.displayName || user.displayName || "Member").slice(0, 50),
+    maskedEmail: maskEmailForDirectory(profile.email || user.email),
+    authProvider: profile.authProvider || resolveAuthProviderId(user),
+    emailVerified: Boolean(user.emailVerified),
+    profileCompleted: Boolean(profile.profileCompleted),
+    role,
+    timezone: String(profile.timezone || detectTimezone()).slice(0, 64),
+    lastActiveAt: serverTimestamp()
+  };
+
+  if (existing && existing.exists()) {
+    await updateDoc(dirRef, payload);
+  } else {
+    await setDoc(dirRef, {
+      ...payload,
+      createdAt: serverTimestamp()
+    });
+  }
 }
 
 export async function updateEditableProfile(user, updates) {
@@ -193,4 +236,7 @@ export async function updateEditableProfile(user, updates) {
   } catch {
     // Non-fatal: Firestore profile is authoritative
   }
+
+  const updated = await getUserProfile(user.uid);
+  await syncUserDirectoryEntry(user, updated).catch(() => {});
 }

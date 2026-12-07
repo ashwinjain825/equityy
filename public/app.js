@@ -5,6 +5,7 @@
  */
 
 import {
+  isAdminUser,
   logoutUser,
   requestPasswordReset,
   signInWithEmail,
@@ -21,6 +22,7 @@ import {
   generateUniqueAccountId,
   resolveAuthProviderId,
   subscribeUserProfile,
+  syncUserDirectoryEntry,
   updateEditableProfile
 } from "/js/profile-service.js";
 import {
@@ -74,6 +76,7 @@ import { renderReportsView } from "/js/views/reports-view.js";
 import { renderSettingsView } from "/js/views/settings-view.js";
 import { renderTradingView } from "/js/views/trading-view.js";
 import { renderTransactionsView } from "/js/views/transactions-view.js";
+import { renderAdminView } from "/js/views/admin-view.js";
 
 const appState = {
   ready: false,
@@ -188,6 +191,10 @@ function renderWorkspaceHeader(user, profile) {
   renderAvatar(document.getElementById("header-avatar"), profile.photoURL || "", displayName);
   document.getElementById("header-display-name").textContent = displayName;
   document.getElementById("header-account-id").textContent = profile.accountId || "";
+  const adminNav = document.getElementById("nav-admin-item");
+  if (adminNav) {
+    adminNav.hidden = !isAdminUser(user);
+  }
 }
 
 function updateVaultHeaderPill(vaultState = getVaultStatus()) {
@@ -264,6 +271,13 @@ function renderWorkspaceOutlet() {
         onOpenEditProfile: openEditProfileModal
       });
       break;
+    case ROUTES.ADMIN:
+      if (!isAdminUser(appState.user)) {
+        navigateTo(ROUTES.DASHBOARD, { replace: true });
+        return;
+      }
+      renderAdminView(workspaceOutlet, portfolioState, appState.user);
+      break;
     default:
       renderFinancialDashboard(workspaceOutlet, portfolioState, appState.user, appState.profile, navigateTo);
       break;
@@ -335,7 +349,8 @@ for (const navEl of document.querySelectorAll("[data-nav]")) {
       "mutual-funds": ROUTES.MUTUAL_FUNDS,
       transactions: ROUTES.TRANSACTIONS,
       reports: ROUTES.REPORTS,
-      settings: ROUTES.SETTINGS
+      settings: ROUTES.SETTINGS,
+      admin: ROUTES.ADMIN
     };
     navigateTo(routeMap[target] || href || ROUTES.LOGIN);
   });
@@ -680,6 +695,7 @@ if (isLocalhostOrigin() && !DEV_CONFIG.allowLocalhostDev) {
             renderWorkspaceHeader(user, profile);
             if (subscribedPortfolioUid !== user.uid) {
               subscribedPortfolioUid = user.uid;
+              syncUserDirectoryEntry(user, profile).catch(() => {});
               loadVaultConfig(user.uid).catch(() => {});
               startPortfolioSubscriptions(user.uid, (err) => {
                 console.error("Portfolio subscription error:", err);

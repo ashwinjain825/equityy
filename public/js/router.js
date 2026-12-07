@@ -15,7 +15,8 @@ export const ROUTES = {
   MUTUAL_FUNDS: "/mutual-funds",
   TRANSACTIONS: "/transactions",
   REPORTS: "/reports",
-  SETTINGS: "/settings"
+  SETTINGS: "/settings",
+  ADMIN: "/admin"
 };
 
 const PUBLIC_PATHS = new Set([ROUTES.LOGIN, ROUTES.SIGNUP]);
@@ -28,7 +29,8 @@ const WORKSPACE_PATHS = new Set([
   ROUTES.MUTUAL_FUNDS,
   ROUTES.TRANSACTIONS,
   ROUTES.REPORTS,
-  ROUTES.SETTINGS
+  ROUTES.SETTINGS,
+  ROUTES.ADMIN
 ]);
 
 export function normalizePath(pathname) {

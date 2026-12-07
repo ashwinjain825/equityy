@@ -25,6 +25,8 @@ import {
 import {
   calculateAgeFromDob,
   isValidAadhaar,
+  isValidEmailStrict,
+  isValidMobile,
   isValidPan,
   normalizeAadhaar,
   normalizePan
@@ -34,10 +36,11 @@ const IMPORT_SCHEMAS = {
   customers: {
     label: "Customers",
     fields: [
+      { key: "customerCode", label: "Customer ID / Row ID", required: false },
       { key: "fullName", label: "Full Name", required: true },
       { key: "displayName", label: "Display / Short Name", required: false },
-      { key: "dateOfBirth", label: "Date of Birth (YYYY-MM-DD)", required: true },
-      { key: "mobile", label: "Mobile Number", required: true },
+      { key: "dateOfBirth", label: "Date of Birth (YYYY-MM-DD)", required: false },
+      { key: "mobile", label: "Mobile Number", required: false },
       { key: "email", label: "Email Address", required: false },
       { key: "pan", label: "PAN Number", required: false },
       { key: "aadhaar", label: "Aadhaar Number", required: false },
@@ -146,8 +149,19 @@ export function renderReportsView(container, state) {
 
   function guessColumn(headers, targetKey) {
     const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-    const t = norm(targetKey);
-    return headers.find((h) => norm(h) === t || norm(h).includes(t)) || "";
+    const safeHeaders = headers.filter((h) => !/(password|pass|pin|cvv|cvc|otp|tpin)/i.test(h));
+    const aliases = {
+      customerCode: ["id", "customerid", "customercode", "custid"],
+      fullName: ["name", "fullname", "customername"],
+      dateOfBirth: ["dob", "dateofbirth", "birthdate"],
+      mobile: ["mobile", "emailmob", "phone", "mob"]
+    };
+    const candidates = [norm(targetKey), ...(aliases[targetKey] || [])];
+    for (const c of candidates) {
+      const exact = safeHeaders.find((h) => norm(h) === c);
+      if (exact) return exact;
+    }
+    return safeHeaders.find((h) => candidates.some((c) => norm(h).includes(c))) || "";
   }
 
   function renderImportWorkspace() {
@@ -206,12 +220,29 @@ export function renderReportsView(container, state) {
 
     if (!parsedWorkbook) return;
 
+    const ignoredSecretCols = parsedWorkbook.headers.filter((h) =>
+      /(password|pass|pin|cvv|cvc|otp|tpin)/i.test(h)
+    );
+    const mappableHeaders = parsedWorkbook.headers.filter((h) => !ignoredSecretCols.includes(h));
+
     importHost.append(
       el(
         "p",
         { class: "field-hint" },
         `Loaded sheet "${parsedWorkbook.sheetName}" with ${parsedWorkbook.records.length} row(s) and ${parsedWorkbook.headers.length} column(s). Map columns below and preview before importing.`
-      )
+      ),
+      ignoredSecretCols.length
+        ? el(
+            "div",
+            { class: "alert-banner", "data-tone": "info" },
+            createIcon("shield-check", 17),
+            el(
+              "span",
+              {},
+              `Security policy: Excluded credential column(s) (${ignoredSecretCols.join(", ")}) — passwords, PINs, and CVVs are never imported.`
+            )
+          )
+        : null
     );
 
     const schema = IMPORT_SCHEMAS[targetEntity];
@@ -232,7 +263,7 @@ export function renderReportsView(container, state) {
               }
             },
             el("option", { value: "" }, "— Do not import —"),
-            parsedWorkbook.headers.map((h) =>
+            mappableHeaders.map((h) =>
               el("option", { value: h, selected: columnMapping[f.key] === h }, h)
             )
           )
@@ -257,36 +288,81 @@ export function renderReportsView(container, state) {
             }
 
             if (targetEntity === "customers") {
-              if (!mapped.fullName || !mapped.dateOfBirth || !mapped.mobile) {
-                issues.push({ row: index + 2, status: "Error", message: "Missing required Full Name, DOB, or Mobile." });
+              if (!mapped.fullName) {
+                issues.push({ row: index + 2, status: "Error", message: "Missing required Full Name." });
                 return;
               }
-              if (calculateAgeFromDob(mapped.dateOfBirth) === null) {
+
+              // Normalize numeric IDs (e.g. "0" -> "CUST-0000") and preserve workbook order
+              let formattedCode = "";
+              let sortOrder = index;
+              if (mapped.customerCode !== "") {
+                if (/^\d+$/.test(mapped.customerCode)) {
+                  const num = Number(mapped.customerCode);
+                  sortOrder = num;
+                  formattedCode = `CUST-${String(num).padStart(4, "0")}`;
+                } else {
+                  formattedCode = mapped.customerCode.toUpperCase().slice(0, 30);
+                }
+              }
+
+              // Clean placeholder DOBs ("0000-00-00")
+              let cleanDob = mapped.dateOfBirth;
+              if (!cleanDob || cleanDob === "0000-00-00") {
+                cleanDob = "";
+              } else if (calculateAgeFromDob(cleanDob) === null) {
                 issues.push({ row: index + 2, status: "Error", message: `Invalid DOB "${mapped.dateOfBirth}". Use YYYY-MM-DD.` });
                 return;
               }
-              if (mapped.pan && !isValidPan(mapped.pan)) {
+
+              // Clean placeholder Aadhaar ("0") and PAN
+              const rawAadhaar = mapped.aadhaar === "0" ? "" : normalizeAadhaar(mapped.aadhaar);
+              const rawPan = mapped.pan === "0" ? "" : normalizePan(mapped.pan);
+              if (rawPan && !isValidPan(rawPan)) {
                 issues.push({ row: index + 2, status: "Error", message: `Invalid PAN format "${mapped.pan}".` });
                 return;
               }
-              if (mapped.aadhaar && !isValidAadhaar(mapped.aadhaar)) {
+              if (rawAadhaar && !isValidAadhaar(rawAadhaar)) {
                 issues.push({ row: index + 2, status: "Error", message: "Aadhaar must be 12 digits." });
                 return;
               }
-              const normMobile = mapped.mobile.replace(/\s+/g, "");
+
+              // Clean placeholder emails ("undefined", "00", non-email text) and mobiles ("00")
+              const cleanEmail = isValidEmailStrict(mapped.email) ? mapped.email.toLowerCase() : "";
+              const cleanMobile =
+                mapped.mobile && mapped.mobile !== "0" && mapped.mobile !== "00" && isValidMobile(mapped.mobile)
+                  ? mapped.mobile
+                  : "";
+
+              const normMobile = cleanMobile.replace(/\s+/g, "");
               const isDup = state.customers.some(
                 (c) =>
-                  String(c.mobile || "").replace(/\s+/g, "") === normMobile &&
-                  String(c.fullName || "").toLowerCase() === mapped.fullName.toLowerCase()
+                  (formattedCode && String(c.customerCode || "").toUpperCase() === formattedCode) ||
+                  (normMobile &&
+                    String(c.mobile || "").replace(/\s+/g, "") === normMobile &&
+                    String(c.fullName || "").toLowerCase() === mapped.fullName.toLowerCase())
               );
               if (isDup) {
-                issues.push({ row: index + 2, status: "Duplicate", message: `Duplicate customer "${mapped.fullName}" (${mapped.mobile}) skipped.` });
+                issues.push({ row: index + 2, status: "Duplicate", message: `Duplicate customer "${mapped.fullName}" (${formattedCode || cleanMobile}) skipped.` });
                 return;
               }
-              if (!mapped.displayName) mapped.displayName = mapped.fullName.split(/\s+/)[0];
-              mapped.pan = normalizePan(mapped.pan);
-              mapped.aadhaar = normalizeAadhaar(mapped.aadhaar);
-              validRows.push(mapped);
+              if (!mapped.displayName) {
+                mapped.displayName = mapped.fullName;
+              }
+
+              validRows.push({
+                customerCode: formattedCode,
+                sortOrder,
+                fullName: mapped.fullName,
+                displayName: mapped.displayName.slice(0, 50),
+                dateOfBirth: cleanDob,
+                mobile: cleanMobile,
+                email: cleanEmail,
+                pan: rawPan,
+                aadhaar: rawAadhaar,
+                address: mapped.address,
+                notes: mapped.notes
+              });
             } else {
               if (!mapped.companyName || !mapped.ipoName || !mapped.openDate || !mapped.closeDate) {
                 issues.push({ row: index + 2, status: "Error", message: "Missing required Company, IPO Name, or dates." });
