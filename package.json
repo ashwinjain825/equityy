@@ -1,0 +1,9 @@
+{
+  "scripts": {
+    "dev": "firebase emulators:start --only hosting --project equityy",
+    "dev:emulators": "firebase emulators:start --only hosting,auth,firestore --project equityy"
+  },
+  "dependencies": {
+    "firebase": "^13.4.0"
+  }
+}

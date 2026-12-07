@@ -1,0 +1,34 @@
+name: Deploy to Firebase Hosting and Firestore on merge
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy_live:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Deploy Firebase Hosting (live)
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_EQUITYY }}
+          channelId: live
+          projectId: equityy
+
+      - name: Authenticate to Google Cloud for Firestore deploy
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_EQUITYY }}
+
+      - name: Deploy Firestore rules and indexes
+        run: npx -y firebase-tools@latest deploy --only firestore --project equityy --non-interactive --force

@@ -1,0 +1,778 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="Equitty — Secure multi-user workspace with private account isolation and verified identity management.">
+  <title>Equitty | Sign in</title>
+  <link rel="icon" type="image/png" href="/resources/images/logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <!-- Initial Session Resolution Screen -->
+  <div id="loading-view" class="loading-screen" aria-live="polite">
+    <div class="loading-card">
+      <img src="/resources/images/logo.png" alt="Equitty" class="brand-logo brand-logo-lg" width="44" height="42">
+      <div class="spinner" aria-hidden="true"></div>
+      <p class="loading-text">Verifying your session…</p>
+    </div>
+  </div>
+
+  <!-- Two-Column Authentication & Onboarding Shell (Login, Signup, Profile Setup) -->
+  <div id="auth-shell" class="auth-shell" hidden>
+    <!-- Left Column: Equitty Branding & Architectural Context -->
+    <aside class="brand-rail" aria-label="Equitty platform overview">
+      <div class="brand-rail-inner">
+        <a href="/login" class="brand-lockup" data-nav="login" aria-label="Equitty home">
+          <img src="/resources/images/logo.png" alt="Equitty logo" class="brand-logo" width="34" height="33">
+          <span class="brand-wordmark">Equitty</span>
+        </a>
+
+        <div id="rail-auth-copy" class="rail-copy">
+          <p class="rail-eyebrow">Multi-User SaaS Platform</p>
+          <h1 class="rail-heading">Private, verified workspaces built for every account.</h1>
+          <p class="rail-description">
+            Sign in with Google or your registered email to access an isolated workspace protected by backend identity enforcement and strict per-user access controls.
+          </p>
+
+          <div class="rail-pillars" aria-label="Platform security principles">
+            <div class="pillar-item">
+              <span class="pillar-icon" data-icon="shield-check"></span>
+              <div>
+                <h2>Strict Data Isolation</h2>
+                <p>Every record is scoped to your unique authenticated User ID at the database layer.</p>
+              </div>
+            </div>
+            <div class="pillar-item">
+              <span class="pillar-icon" data-icon="key-round"></span>
+              <div>
+                <h2>Verified Identity Access</h2>
+                <p>OAuth 2.0 and encrypted session tokens protect every login and profile update.</p>
+              </div>
+            </div>
+            <div class="pillar-item">
+              <span class="pillar-icon" data-icon="database"></span>
+              <div>
+                <h2>Zero Cross-User Leakage</h2>
+                <p>Server-side security rules verify ownership on every read, create, and update.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="rail-setup-copy" class="rail-copy" hidden>
+          <p class="rail-eyebrow">Account Onboarding</p>
+          <h1 class="rail-heading">Finalize your private Equitty profile.</h1>
+          <p class="rail-description">
+            Your identity is verified. Confirm your system-assigned User ID and profile details to initialize your dedicated workspace.
+          </p>
+
+          <ol class="setup-steps" aria-label="Onboarding progress">
+            <li class="setup-step is-complete">
+              <span class="step-marker" data-icon="check"></span>
+              <div>
+                <span class="step-title">Identity Verified</span>
+                <span class="step-sub">Authentication session established</span>
+              </div>
+            </li>
+            <li class="setup-step is-current" aria-current="step">
+              <span class="step-marker">2</span>
+              <div>
+                <span class="step-title">Profile Setup</span>
+                <span class="step-sub">Confirm User ID and account details</span>
+              </div>
+            </li>
+            <li class="setup-step">
+              <span class="step-marker">3</span>
+              <div>
+                <span class="step-title">Private Dashboard</span>
+                <span class="step-sub">Access your isolated workspace</span>
+              </div>
+            </li>
+          </ol>
+        </div>
+
+        <p class="rail-footer">
+          Equitty Security Architecture · End-to-end session validation
+        </p>
+      </div>
+    </aside>
+
+    <!-- Right Column: Interactive Forms -->
+    <main id="main-content" class="auth-stage" tabindex="-1">
+      <!-- Compact mobile/tablet brand bar -->
+      <div class="mobile-brand-bar">
+        <a href="/login" class="brand-lockup" data-nav="login" aria-label="Equitty home">
+          <img src="/resources/images/logo.png" alt="Equitty logo" class="brand-logo" width="30" height="29">
+          <span class="brand-wordmark">Equitty</span>
+        </a>
+      </div>
+
+      <!-- View 1: Login -->
+      <section id="login-view" class="auth-panel view-enter" aria-labelledby="login-heading" hidden>
+        <div class="panel-header">
+          <div class="mode-switcher" role="tablist" aria-label="Authentication mode">
+            <button type="button" class="mode-tab is-active" role="tab" aria-selected="true" data-nav="login">Sign in</button>
+            <button type="button" class="mode-tab" role="tab" aria-selected="false" data-nav="signup">Create account</button>
+          </div>
+          <h2 id="login-heading" class="panel-title">Sign in to Equitty</h2>
+          <p class="panel-subtitle">Enter your credentials or continue with Google.</p>
+        </div>
+
+        <div id="login-banner" class="alert-banner" role="status" aria-live="polite" hidden></div>
+
+        <form id="login-form" class="auth-form" method="post" novalidate aria-labelledby="login-heading">
+          <div class="field">
+            <label for="login-email">Email address <span class="req" aria-hidden="true">*</span></label>
+            <input
+              type="email"
+              id="login-email"
+              name="email"
+              autocomplete="username"
+              inputmode="email"
+              spellcheck="false"
+              enterkeyhint="next"
+              placeholder="name@company.com"
+              required
+              data-error="login-email-error"
+            >
+            <span id="login-email-error" class="field-error" hidden></span>
+          </div>
+
+          <div class="field">
+            <label for="login-password">Password <span class="req" aria-hidden="true">*</span></label>
+            <div class="password-wrap">
+              <input
+                type="password"
+                id="login-password"
+                name="password"
+                autocomplete="current-password"
+                enterkeyhint="done"
+                placeholder="Enter your password"
+                required
+                data-error="login-password-error"
+              >
+              <button
+                type="button"
+                class="password-toggle"
+                data-toggle-password="login-password"
+                aria-pressed="false"
+                aria-label="Show password"
+                aria-describedby="password-toggle-hint"
+              >
+                <span data-icon="eye"></span>
+              </button>
+            </div>
+            <span id="login-password-error" class="field-error" hidden></span>
+          </div>
+
+          <div class="form-row-between">
+            <label class="checkbox-label" for="login-remember">
+              <input type="checkbox" id="login-remember" name="remember" checked>
+              <span>Remember me for 30 days</span>
+            </label>
+            <button type="button" id="forgot-password-btn" class="link-button">
+              Forgot password?
+            </button>
+          </div>
+
+          <button type="submit" id="login-submit-btn" class="btn btn-primary btn-full">
+            <span class="btn-label">Sign in</span>
+          </button>
+        </form>
+
+        <div class="divider" role="separator"><span>or continue with</span></div>
+
+        <button type="button" id="login-google-btn" class="btn btn-google btn-full">
+          <span class="google-mark" aria-hidden="true"></span>
+          <span>Continue with Google</span>
+        </button>
+
+        <p class="panel-switch">
+          Don’t have an account?
+          <button type="button" class="link-button link-button-strong" data-nav="signup">
+            Create an account
+          </button>
+        </p>
+      </section>
+
+      <!-- View 2: Signup / Registration (Google Primary) -->
+      <section id="signup-view" class="auth-panel view-enter" aria-labelledby="signup-heading" hidden>
+        <div class="panel-header">
+          <div class="mode-switcher" role="tablist" aria-label="Authentication mode">
+            <button type="button" class="mode-tab" role="tab" aria-selected="false" data-nav="login">Sign in</button>
+            <button type="button" class="mode-tab is-active" role="tab" aria-selected="true" data-nav="signup">Create account</button>
+          </div>
+          <h2 id="signup-heading" class="panel-title">Create your account</h2>
+          <p class="panel-subtitle">Google is the fastest, verified way to set up your Equitty account.</p>
+        </div>
+
+        <div id="signup-banner" class="alert-banner" role="status" aria-live="polite" hidden></div>
+
+        <div class="primary-oauth-box">
+          <button type="button" id="signup-google-btn" class="btn btn-primary btn-full btn-google-primary">
+            <span class="google-mark google-mark-badge" aria-hidden="true"></span>
+            <span>Continue with Google</span>
+          </button>
+          <p class="oauth-caption">
+            Automatically verifies your email and pre-populates your profile setup.
+          </p>
+        </div>
+
+        <div class="divider" role="separator"><span>or register with email</span></div>
+
+        <form id="signup-form" class="auth-form" method="post" novalidate aria-labelledby="signup-heading">
+          <div class="field">
+            <label for="signup-fullname">Full name <span class="req" aria-hidden="true">*</span></label>
+            <input
+              type="text"
+              id="signup-fullname"
+              name="fullName"
+              autocomplete="name"
+              minlength="2"
+              maxlength="100"
+              enterkeyhint="next"
+              placeholder="Alex Morgan"
+              required
+              data-error="signup-fullname-error"
+            >
+            <span id="signup-fullname-error" class="field-error" hidden></span>
+          </div>
+
+          <div class="field">
+            <label for="signup-email">Email address <span class="req" aria-hidden="true">*</span></label>
+            <input
+              type="email"
+              id="signup-email"
+              name="email"
+              autocomplete="username"
+              inputmode="email"
+              spellcheck="false"
+              enterkeyhint="next"
+              placeholder="name@company.com"
+              required
+              data-error="signup-email-error"
+            >
+            <span id="signup-email-error" class="field-error" hidden></span>
+          </div>
+
+          <div class="field">
+            <label for="signup-password">Password <span class="req" aria-hidden="true">*</span></label>
+            <ul id="signup-password-rules" class="rules-list" aria-label="Password requirements">
+              <li data-rule="length">At least 8 characters</li>
+              <li data-rule="upper">One uppercase letter</li>
+              <li data-rule="lower">One lowercase letter</li>
+              <li data-rule="number">One number</li>
+              <li data-rule="symbol">One special character</li>
+            </ul>
+            <div class="password-wrap">
+              <input
+                type="password"
+                id="signup-password"
+                name="password"
+                autocomplete="new-password"
+                minlength="8"
+                pattern="(?=.*\d)(?=.*[a-z])(?=.*[A-Z])(?=.*[\W_]).{8,}"
+                enterkeyhint="done"
+                placeholder="Create a strong password"
+                required
+                aria-describedby="signup-password-rules"
+                data-error="signup-password-error"
+                data-pattern-message="Password must satisfy all requirements listed above."
+              >
+              <button
+                type="button"
+                class="password-toggle"
+                data-toggle-password="signup-password"
+                aria-pressed="false"
+                aria-label="Show password"
+                aria-describedby="password-toggle-hint"
+              >
+                <span data-icon="eye"></span>
+              </button>
+            </div>
+            <span id="signup-password-error" class="field-error" hidden></span>
+          </div>
+
+          <button type="submit" id="signup-submit-btn" class="btn btn-secondary btn-full">
+            <span class="btn-label">Create account with email</span>
+          </button>
+        </form>
+
+        <p class="panel-switch">
+          Already registered?
+          <button type="button" class="link-button link-button-strong" data-nav="login">
+            Sign in instead
+          </button>
+        </p>
+      </section>
+
+      <!-- View 3: Initial Profile Setup -->
+      <section id="setup-view" class="auth-panel auth-panel-wide view-enter" aria-labelledby="setup-heading" hidden>
+        <div class="panel-header">
+          <span class="badge badge-info">Step 2 of 2 · Profile Initialization</span>
+          <h2 id="setup-heading" class="panel-title">Complete your profile</h2>
+          <p class="panel-subtitle">
+            Review your verified account details and customize your display profile before entering Equitty.
+          </p>
+        </div>
+
+        <div id="setup-banner" class="alert-banner" role="status" aria-live="polite" hidden></div>
+
+        <form id="setup-form" class="auth-form" method="post" novalidate aria-labelledby="setup-heading">
+          <!-- Avatar Preview & Picture Control -->
+          <div class="avatar-setup-card">
+            <div id="setup-avatar-preview" class="avatar-preview" aria-label="Profile picture preview"></div>
+            <div class="avatar-setup-fields">
+              <div class="field">
+                <label for="setup-photo-url">Profile picture URL</label>
+                <span id="setup-photo-hint" class="field-hint">
+                  Populated from Google when available. Enter an HTTPS image URL or leave blank for initials.
+                </span>
+                <input
+                  type="url"
+                  id="setup-photo-url"
+                  name="photoURL"
+                  inputmode="url"
+                  spellcheck="false"
+                  maxlength="500"
+                  placeholder="https://example.com/avatar.jpg"
+                  aria-describedby="setup-photo-hint"
+                  data-error="setup-photo-url-error"
+                >
+                <span id="setup-photo-url-error" class="field-error" hidden></span>
+              </div>
+              <div class="avatar-actions">
+                <button type="button" id="use-google-photo-btn" class="btn btn-ghost btn-sm" hidden>
+                  Use Google photo
+                </button>
+                <button type="button" id="clear-photo-btn" class="btn btn-ghost btn-sm">
+                  Use initials
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="setup-account-id">User ID</label>
+              <span id="setup-account-id-hint" class="field-hint">System-generated unique identifier.</span>
+              <div class="input-with-action">
+                <input
+                  type="text"
+                  id="setup-account-id"
+                  name="accountId"
+                  class="input-mono"
+                  readonly
+                  required
+                  aria-describedby="setup-account-id-hint"
+                  data-error="setup-account-id-error"
+                >
+                <button type="button" id="regenerate-id-btn" class="btn btn-secondary btn-icon-label" title="Generate a different User ID">
+                  <span data-icon="refresh-cw"></span>
+                  <span>New ID</span>
+                </button>
+              </div>
+              <span id="setup-account-id-error" class="field-error" hidden></span>
+            </div>
+
+            <div class="field">
+              <label for="setup-email">Email address</label>
+              <span id="setup-email-hint" class="field-hint">
+                <span id="setup-email-status-text">Verified account email</span>
+              </span>
+              <div class="input-with-badge">
+                <input
+                  type="email"
+                  id="setup-email"
+                  name="email"
+                  readonly
+                  required
+                  aria-describedby="setup-email-hint"
+                >
+                <span id="setup-email-badge" class="inline-verified-badge" hidden>
+                  <span data-icon="check-circle"></span>
+                  <span>Verified</span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="setup-full-name">Full name <span class="req" aria-hidden="true">*</span></label>
+              <input
+                type="text"
+                id="setup-full-name"
+                name="fullName"
+                autocomplete="name"
+                minlength="2"
+                maxlength="100"
+                enterkeyhint="next"
+                required
+                data-error="setup-full-name-error"
+              >
+              <span id="setup-full-name-error" class="field-error" hidden></span>
+            </div>
+
+            <div class="field">
+              <label for="setup-display-name">Display name <span class="req" aria-hidden="true">*</span></label>
+              <input
+                type="text"
+                id="setup-display-name"
+                name="displayName"
+                autocomplete="nickname"
+                minlength="2"
+                maxlength="50"
+                enterkeyhint="next"
+                required
+                data-error="setup-display-name-error"
+              >
+              <span id="setup-display-name-error" class="field-error" hidden></span>
+            </div>
+          </div>
+
+          <div class="form-grid-3">
+            <div class="field">
+              <label for="setup-dob">Date of birth <span class="optional-tag">(Optional)</span></label>
+              <input
+                type="date"
+                id="setup-dob"
+                name="dateOfBirth"
+                autocomplete="bday"
+                data-error="setup-dob-error"
+              >
+              <span id="setup-dob-error" class="field-error" hidden></span>
+            </div>
+
+            <div class="field">
+              <label for="setup-age">Age <span class="req" aria-hidden="true">*</span></label>
+              <input
+                type="number"
+                id="setup-age"
+                name="age"
+                inputmode="numeric"
+                min="13"
+                max="120"
+                step="1"
+                enterkeyhint="next"
+                required
+                data-error="setup-age-error"
+              >
+              <span id="setup-age-error" class="field-error" hidden></span>
+            </div>
+
+            <div class="field">
+              <label for="setup-timezone">Timezone <span class="req" aria-hidden="true">*</span></label>
+              <input
+                type="text"
+                id="setup-timezone"
+                name="timezone"
+                minlength="2"
+                maxlength="64"
+                enterkeyhint="done"
+                required
+                data-error="setup-timezone-error"
+              >
+              <span id="setup-timezone-error" class="field-error" hidden></span>
+            </div>
+          </div>
+
+          <div class="setup-actions-bar">
+            <button type="button" id="setup-signout-btn" class="btn btn-ghost">
+              <span data-icon="log-out"></span>
+              <span>Switch account</span>
+            </button>
+            <button type="submit" id="setup-submit-btn" class="btn btn-primary">
+              <span class="btn-label">Complete setup &amp; continue</span>
+              <span data-icon="arrow-right"></span>
+            </button>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <!-- Authenticated Private SaaS Dashboard -->
+  <div id="dashboard-view" class="dashboard-shell view-enter" hidden>
+    <header class="dash-header">
+      <div class="dash-container dash-header-inner">
+        <div class="dash-brand-group">
+          <a href="/dashboard" class="brand-lockup" data-nav="dashboard" aria-label="Equitty dashboard">
+            <img src="/resources/images/logo.png" alt="Equitty logo" class="brand-logo" width="32" height="31">
+            <span class="brand-wordmark">Equitty</span>
+          </a>
+          <span class="workspace-pill">Private Workspace</span>
+        </div>
+
+        <div class="dash-user-controls">
+          <div class="header-user-chip">
+            <div id="header-avatar" class="avatar-sm" aria-hidden="true"></div>
+            <div class="header-user-meta">
+              <span id="header-display-name" class="header-name"></span>
+              <span id="header-account-id" class="header-uid"></span>
+            </div>
+          </div>
+          <button type="button" id="dash-signout-btn" class="btn btn-secondary btn-sm">
+            <span data-icon="log-out"></span>
+            <span>Sign out</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="dash-container dash-main" tabindex="-1">
+      <section class="dash-hero" aria-labelledby="dash-welcome-heading">
+        <div>
+          <p class="dash-eyebrow">Authenticated Account</p>
+          <h1 id="dash-welcome-heading" class="dash-title">Welcome, <span id="dash-user-name">User</span></h1>
+          <p class="dash-subtitle">
+            Your workspace is active and isolated under your private account identifier.
+          </p>
+        </div>
+        <div class="dash-hero-actions">
+          <button type="button" id="open-edit-profile-btn" class="btn btn-secondary">
+            <span data-icon="pencil"></span>
+            <span>Edit profile</span>
+          </button>
+        </div>
+      </section>
+
+      <div id="dash-banner" class="alert-banner" role="status" aria-live="polite" hidden></div>
+
+      <div id="verify-email-banner" class="verify-banner" hidden>
+        <div class="verify-banner-copy">
+          <span data-icon="mail"></span>
+          <div>
+            <strong>Verify your email address</strong>
+            <p>Confirm your email address to keep your account recovery and notifications active.</p>
+          </div>
+        </div>
+        <div class="verify-banner-actions">
+          <button type="button" id="resend-verify-btn" class="btn btn-secondary btn-sm">Resend link</button>
+          <button type="button" id="check-verify-btn" class="btn btn-ghost btn-sm">Refresh status</button>
+        </div>
+      </div>
+
+      <div class="dash-grid">
+        <!-- Profile Overview Card -->
+        <section class="dash-card" aria-labelledby="profile-card-heading">
+          <div class="card-head">
+            <div class="card-head-title">
+              <span class="card-icon" data-icon="user-check"></span>
+              <h2 id="profile-card-heading">Account Profile</h2>
+            </div>
+            <span id="profile-status-badge" class="badge badge-success">Completed</span>
+          </div>
+
+          <div class="profile-summary-head">
+            <div id="dash-avatar" class="avatar-lg" aria-hidden="true"></div>
+            <div>
+              <p id="dash-profile-display-name" class="profile-display-name"></p>
+              <p id="dash-profile-full-name" class="profile-full-name"></p>
+            </div>
+          </div>
+
+          <dl class="detail-list">
+            <div class="detail-row">
+              <dt>User ID</dt>
+              <dd class="detail-mono-group">
+                <code id="dash-account-id"></code>
+                <button type="button" id="copy-account-id-btn" class="btn-icon-only" aria-label="Copy User ID" title="Copy User ID">
+                  <span data-icon="copy"></span>
+                </button>
+              </dd>
+            </div>
+            <div class="detail-row">
+              <dt>Email address</dt>
+              <dd class="detail-email-group">
+                <span id="dash-email"></span>
+                <span id="dash-email-verified-pill" class="badge"></span>
+              </dd>
+            </div>
+            <div class="detail-row">
+              <dt>Age</dt>
+              <dd id="dash-age"></dd>
+            </div>
+            <div class="detail-row">
+              <dt>Date of birth</dt>
+              <dd id="dash-dob"></dd>
+            </div>
+            <div class="detail-row">
+              <dt>Timezone</dt>
+              <dd id="dash-timezone"></dd>
+            </div>
+          </dl>
+        </section>
+
+        <!-- Session & Security Isolation Card -->
+        <section class="dash-card" aria-labelledby="security-card-heading">
+          <div class="card-head">
+            <div class="card-head-title">
+              <span class="card-icon" data-icon="shield-check"></span>
+              <h2 id="security-card-heading">Session &amp; Data Isolation</h2>
+            </div>
+            <span class="badge badge-info">Enforced</span>
+          </div>
+
+          <p class="card-intro">
+            All account records are protected by Firebase Authentication tokens and server-side Firestore security rules scoped strictly to your UID.
+          </p>
+
+          <dl class="detail-list">
+            <div class="detail-row">
+              <dt>Sign-in provider</dt>
+              <dd id="dash-provider"></dd>
+            </div>
+            <div class="detail-row">
+              <dt>Auth UID scope</dt>
+              <dd><code id="dash-uid-scope"></code></dd>
+            </div>
+            <div class="detail-row">
+              <dt>Last sign-in</dt>
+              <dd id="dash-last-signin"></dd>
+            </div>
+            <div class="detail-row">
+              <dt>Account created</dt>
+              <dd id="dash-created-at"></dd>
+            </div>
+            <div class="detail-row">
+              <dt>Device session</dt>
+              <dd id="dash-session-persistence"></dd>
+            </div>
+          </dl>
+
+          <div class="card-footer-actions">
+            <button type="button" id="refresh-session-btn" class="btn btn-secondary btn-sm">
+              <span data-icon="refresh-cw"></span>
+              <span>Validate session token</span>
+            </button>
+            <span id="session-check-feedback" class="inline-feedback" role="status" aria-live="polite"></span>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Shared Screen-Reader Hint for Password Visibility Toggles -->
+  <span id="password-toggle-hint" class="visually-hidden">
+    Warning: activating this button displays your password text on screen.
+  </span>
+
+  <!-- Native Modal Dialog: Forgot Password -->
+  <dialog id="forgot-password-dialog" class="modal-dialog" closedby="any" aria-labelledby="forgot-dialog-title">
+    <div class="modal-header">
+      <div>
+        <h1 id="forgot-dialog-title" class="modal-title">Reset your password</h1>
+        <p class="modal-subtitle">Enter the email address associated with your Equitty account.</p>
+      </div>
+      <button type="button" class="btn-icon-only" data-close-dialog="forgot-password-dialog" aria-label="Close dialog">
+        <span data-icon="x"></span>
+      </button>
+    </div>
+
+    <div id="forgot-banner" class="alert-banner" role="status" aria-live="polite" hidden></div>
+
+    <form id="forgot-password-form" class="auth-form" method="post" novalidate aria-labelledby="forgot-dialog-title">
+      <div class="field">
+        <label for="forgot-email">Email address <span class="req" aria-hidden="true">*</span></label>
+        <input
+          type="email"
+          id="forgot-email"
+          name="email"
+          autocomplete="email"
+          inputmode="email"
+          spellcheck="false"
+          placeholder="name@company.com"
+          required
+          autofocus
+          data-error="forgot-email-error"
+        >
+        <span id="forgot-email-error" class="field-error" hidden></span>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" data-close-dialog="forgot-password-dialog">Cancel</button>
+        <button type="submit" id="forgot-submit-btn" class="btn btn-primary">
+          <span class="btn-label">Send reset link</span>
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Edit Profile -->
+  <dialog id="edit-profile-dialog" class="modal-dialog" closedby="any" aria-labelledby="edit-dialog-title">
+    <div class="modal-header">
+      <div>
+        <h1 id="edit-dialog-title" class="modal-title">Edit profile</h1>
+        <p class="modal-subtitle">Update your display name, profile picture, or timezone.</p>
+      </div>
+      <button type="button" class="btn-icon-only" data-close-dialog="edit-profile-dialog" aria-label="Close dialog">
+        <span data-icon="x"></span>
+      </button>
+    </div>
+
+    <div id="edit-banner" class="alert-banner" role="status" aria-live="polite" hidden></div>
+
+    <form id="edit-profile-form" class="auth-form" method="post" novalidate aria-labelledby="edit-dialog-title">
+      <div class="field">
+        <label for="edit-display-name">Display name <span class="req" aria-hidden="true">*</span></label>
+        <input
+          type="text"
+          id="edit-display-name"
+          name="displayName"
+          minlength="2"
+          maxlength="50"
+          required
+          autofocus
+          data-error="edit-display-name-error"
+        >
+        <span id="edit-display-name-error" class="field-error" hidden></span>
+      </div>
+
+      <div class="field">
+        <label for="edit-photo-url">Profile picture URL</label>
+        <input
+          type="url"
+          id="edit-photo-url"
+          name="photoURL"
+          inputmode="url"
+          spellcheck="false"
+          maxlength="500"
+          placeholder="https://example.com/avatar.jpg"
+          data-error="edit-photo-url-error"
+        >
+        <span id="edit-photo-url-error" class="field-error" hidden></span>
+      </div>
+
+      <div class="field">
+        <label for="edit-timezone">Timezone <span class="req" aria-hidden="true">*</span></label>
+        <input
+          type="text"
+          id="edit-timezone"
+          name="timezone"
+          minlength="2"
+          maxlength="64"
+          required
+          data-error="edit-timezone-error"
+        >
+        <span id="edit-timezone-error" class="field-error" hidden></span>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" data-close-dialog="edit-profile-dialog">Cancel</button>
+        <button type="submit" id="edit-submit-btn" class="btn btn-primary">
+          <span class="btn-label">Save changes</span>
+        </button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
