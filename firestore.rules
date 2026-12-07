@@ -40,6 +40,71 @@ service cloud.firestore {
     //   - ownerUid: string (required, immutable, == request.auth.uid)
     //   - createdAt: timestamp (required, immutable, == request.time on create)
     //
+    // Subcollection: users/{userId}/vaultConfig
+    // Document ID: 'encryption'
+    // Access: Owner-only read/create/update; delete forbidden.
+    // Fields:
+    //   - ownerUid: string (required, immutable, == userId)
+    //   - salt: string (required, 16..256 chars)
+    //   - verifierIv: string (required, 12..256 chars)
+    //   - verifierCt: string (required, 16..512 chars)
+    //   - kdfIterations: int (required, >= 100000, <= 5000000)
+    //   - algorithm: string (required, == 'AES-GCM-256')
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - updatedAt: timestamp (required, == request.time on create and update)
+    //
+    // Subcollection: users/{userId}/customers
+    // Document ID: {customerId}
+    // Access: Owner-only CRUD. Encrypted Aadhaar/PAN blobs only ({ iv, ct, v } or null).
+    //
+    // Subcollection: users/{userId}/bankAccounts
+    // Document ID: {bankAccountId}
+    // Access: Owner-only CRUD. Encrypted accountNumberEnc { iv, ct, v }, 11-char IFSC, accountType enum.
+    //
+    // Subcollection: users/{userId}/tradingAccounts
+    // Document ID: {tradingAccountId}
+    // Access: Owner-only CRUD. depository in ['NSDL', 'CDSL'], openingBalance >= 0 (immutable), currentBalance number.
+    //
+    // Subcollection: users/{userId}/cards
+    // Document ID: {cardId}
+    // Access: Owner-only CRUD. PCI-safe metadata only (lastFourDigits ^\d{4}$, expiryMonth 1..12, expiryYear 2020..2099).
+    //
+    // Subcollection: users/{userId}/ipos
+    // Document ID: {ipoId}
+    // Access: Owner-only CRUD. IPO master records.
+    //
+    // Subcollection: users/{userId}/ipoApplications
+    // Document ID: {applicationId}
+    // Access: Owner-only CRUD. IPO applications and allotment tracking.
+    //
+    // Subcollection: users/{userId}/ipoTransactions
+    // Document ID: {txId}
+    // Access: Owner-only CRUD. Buy/Sell IPO share transactions.
+    //
+    // Subcollection: users/{userId}/ipoRefunds
+    // Document ID: {refundId}
+    // Access: Owner-only CRUD. Partial/full IPO refund records.
+    //
+    // Subcollection: users/{userId}/tradingLedger
+    // Document ID: {entryId}
+    // Access: Owner-only read & create. Append-only immutable financial ledger (update/delete forbidden).
+    //
+    // Subcollection: users/{userId}/fixedDeposits
+    // Document ID: {fdId}
+    // Access: Owner-only CRUD. Fixed deposit records.
+    //
+    // Subcollection: users/{userId}/mutualFunds
+    // Document ID: {mfId}
+    // Access: Owner-only CRUD. Mutual fund folios, manualValuation (null or >= 0), redemptions list <= 100.
+    //
+    // Subcollection: users/{userId}/auditLogs
+    // Document ID: {logId}
+    // Access: Owner-only read & create. Append-only immutable audit log (update/delete forbidden).
+    //
+    // Subcollection: users/{userId}/settings
+    // Document ID: 'preferences'
+    // Access: Owner-only read/create/update; delete forbidden. Brokerage default rules.
+    //
     // ===============================================================
 
     // ===============================================================
@@ -78,17 +143,33 @@ service cloud.firestore {
       return request.resource.data.keys().hasOnly(fields);
     }
 
-    // Validate string length bounds
+    // Validate string length bounds on top-level request field
     function validStringLength(field, minLen, maxLen) {
       return request.resource.data[field] is string &&
         request.resource.data[field].size() >= minLen &&
         request.resource.data[field].size() <= maxLen;
     }
 
+    // Validate string length bounds on any value
+    function isStringInRange(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate bounded string (including empty string)
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
     // Validate email format
     function isValidEmail(email) {
       return email is string &&
         email.matches("^[a-zA-Z0-9._%+-]+@([a-zA-Z0-9-]+\\.)+[a-zA-Z]{2,}$");
+    }
+
+    // Validate optional email ("" or valid email up to 254 chars)
+    function isValidOptionalEmail(email) {
+      return email is string &&
+        (email == '' || (email.size() >= 5 && email.size() <= 254 && isValidEmail(email)));
     }
 
     // Validate HTTPS URL format with length bound
@@ -104,12 +185,22 @@ service cloud.firestore {
         accountId.matches("^EQ-[A-Z2-9]{8}$");
     }
 
-    // Validate YYYY-MM-DD calendar date string format
+    // Validate YYYY-MM-DD calendar date string format (required)
+    function isValidCalendarDate(dateStr) {
+      return dateStr is string &&
+        dateStr.size() == 10 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}$");
+    }
+
+    // Validate optional YYYY-MM-DD calendar date string ("" or YYYY-MM-DD)
+    function isValidOptionalCalendarDate(dateStr) {
+      return dateStr is string &&
+        (dateStr == '' || isValidCalendarDate(dateStr));
+    }
+
+    // Validate YYYY-MM-DD calendar date string format or null (for user profile DOB)
     function isValidDateOfBirth(dob) {
-      return dob == null ||
-        (dob is string &&
-         dob.size() == 10 &&
-         dob.matches("^\\d{4}-\\d{2}-\\d{2}$"));
+      return dob == null || isValidCalendarDate(dob);
     }
 
     // Validate that immutable fields have not changed on update
@@ -129,6 +220,30 @@ service cloud.firestore {
     function isTokenEmailVerified() {
       return 'email_verified' in request.auth.token &&
         request.auth.token.email_verified == true;
+    }
+
+    // Validate AES-256-GCM encrypted payload map { iv, ct, v }
+    function isValidEncryptedBlob(blob) {
+      return blob is map &&
+        blob.keys().hasOnly(['iv', 'ct', 'v']) &&
+        blob.keys().hasAll(['iv', 'ct', 'v']) &&
+        isStringInRange(blob.iv, 1, 512) &&
+        isStringInRange(blob.ct, 1, 512) &&
+        blob.v is int &&
+        blob.v >= 1 &&
+        blob.v <= 10;
+    }
+
+    // Validate single mutual fund redemption history entry
+    function isValidRedemptionEntry(entry) {
+      return entry is map &&
+        entry.keys().hasOnly(['date', 'units', 'amount', 'nav', 'remarks']) &&
+        entry.keys().hasAll(['date', 'units', 'amount', 'nav', 'remarks']) &&
+        isValidCalendarDate(entry.date) &&
+        entry.units is number && entry.units > 0 &&
+        entry.amount is number && entry.amount > 0 &&
+        entry.nav is number && entry.nav >= 0 &&
+        isBoundedString(entry.remarks, 200);
     }
 
     // ===============================================================
@@ -189,6 +304,679 @@ service cloud.firestore {
         data.createdAt == request.time;
     }
 
+    function isValidVaultConfig(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'salt',
+        'verifierIv',
+        'verifierCt',
+        'kdfIterations',
+        'algorithm',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        isStringInRange(data.salt, 16, 256) &&
+        isStringInRange(data.verifierIv, 12, 256) &&
+        isStringInRange(data.verifierCt, 16, 512) &&
+        data.kdfIterations is int &&
+        data.kdfIterations >= 100000 &&
+        data.kdfIterations <= 5000000 &&
+        data.algorithm == 'AES-GCM-256' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidCustomer(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'customerCode',
+        'fullName',
+        'displayName',
+        'photoURL',
+        'dateOfBirth',
+        'age',
+        'aadhaarMasked',
+        'aadhaarEnc',
+        'panMasked',
+        'panEnc',
+        'mobile',
+        'email',
+        'address',
+        'notes',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        isStringInRange(data.customerCode, 4, 30) &&
+        isStringInRange(data.fullName, 2, 100) &&
+        isStringInRange(data.displayName, 2, 50) &&
+        data.photoURL is string &&
+        (data.photoURL == '' || isValidHttpsUrl(data.photoURL)) &&
+        isValidCalendarDate(data.dateOfBirth) &&
+        data.age is int &&
+        data.age >= 0 &&
+        data.age <= 120 &&
+        isBoundedString(data.aadhaarMasked, 24) &&
+        (data.aadhaarEnc == null || isValidEncryptedBlob(data.aadhaarEnc)) &&
+        isBoundedString(data.panMasked, 20) &&
+        (data.panEnc == null || isValidEncryptedBlob(data.panEnc)) &&
+        isStringInRange(data.mobile, 5, 20) &&
+        isValidOptionalEmail(data.email) &&
+        isBoundedString(data.address, 500) &&
+        isBoundedString(data.notes, 1000) &&
+        data.status in ['active', 'archived'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidBankAccount(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'customerId',
+        'customerName',
+        'bankAccountCode',
+        'bankName',
+        'accountHolderName',
+        'accountNumberMasked',
+        'accountNumberEnc',
+        'ifscCode',
+        'bankCustomerId',
+        'linkedMobile',
+        'branchName',
+        'accountType',
+        'status',
+        'notes',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        isStringInRange(data.customerId, 1, 128) &&
+        isStringInRange(data.customerName, 1, 100) &&
+        isStringInRange(data.bankAccountCode, 4, 30) &&
+        isStringInRange(data.bankName, 1, 100) &&
+        isStringInRange(data.accountHolderName, 1, 100) &&
+        isStringInRange(data.accountNumberMasked, 1, 30) &&
+        isValidEncryptedBlob(data.accountNumberEnc) &&
+        data.ifscCode is string &&
+        data.ifscCode.size() == 11 &&
+        data.ifscCode.matches("^[A-Z]{4}0[A-Z0-9]{6}$") &&
+        isBoundedString(data.bankCustomerId, 40) &&
+        isStringInRange(data.linkedMobile, 5, 20) &&
+        isBoundedString(data.branchName, 100) &&
+        data.accountType in ['Savings', 'Current', 'NRE', 'NRO', 'Other'] &&
+        data.status in ['active', 'archived'] &&
+        isBoundedString(data.notes, 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidTradingAccount(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'customerId',
+        'customerName',
+        'tradingAccountCode',
+        'brokerName',
+        'tradingCode',
+        'dematNumber',
+        'depository',
+        'linkedMobile',
+        'linkedEmail',
+        'accountHolderName',
+        'openingBalance',
+        'currentBalance',
+        'status',
+        'notes',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        isStringInRange(data.customerId, 1, 128) &&
+        isStringInRange(data.customerName, 1, 100) &&
+        isStringInRange(data.tradingAccountCode, 4, 30) &&
+        isStringInRange(data.brokerName, 1, 80) &&
+        isStringInRange(data.tradingCode, 1, 40) &&
+        isStringInRange(data.dematNumber, 1, 30) &&
+        data.depository in ['NSDL', 'CDSL'] &&
+        isStringInRange(data.linkedMobile, 5, 20) &&
+        isValidOptionalEmail(data.linkedEmail) &&
+        isStringInRange(data.accountHolderName, 1, 100) &&
+        data.openingBalance is number &&
+        data.openingBalance >= 0 &&
+        data.openingBalance <= 1000000000000 &&
+        data.currentBalance is number &&
+        data.currentBalance >= -1000000000000 &&
+        data.currentBalance <= 1000000000000 &&
+        data.status in ['active', 'archived'] &&
+        isBoundedString(data.notes, 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidCard(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'customerId',
+        'customerName',
+        'cardCode',
+        'cardName',
+        'issuerBank',
+        'cardholderName',
+        'lastFourDigits',
+        'expiryMonth',
+        'expiryYear',
+        'cardNetwork',
+        'cardType',
+        'status',
+        'notes',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        isStringInRange(data.customerId, 1, 128) &&
+        isStringInRange(data.customerName, 1, 100) &&
+        isStringInRange(data.cardCode, 4, 30) &&
+        isStringInRange(data.cardName, 1, 80) &&
+        isStringInRange(data.issuerBank, 1, 80) &&
+        isStringInRange(data.cardholderName, 1, 100) &&
+        data.lastFourDigits is string &&
+        data.lastFourDigits.matches("^\\d{4}$") &&
+        data.expiryMonth is int &&
+        data.expiryMonth >= 1 &&
+        data.expiryMonth <= 12 &&
+        data.expiryYear is int &&
+        data.expiryYear >= 2020 &&
+        data.expiryYear <= 2099 &&
+        data.cardNetwork in ['Visa', 'Mastercard', 'RuPay', 'Amex', 'Diners', 'Other'] &&
+        data.cardType in ['Debit', 'Credit'] &&
+        data.status in ['active', 'archived'] &&
+        isBoundedString(data.notes, 400) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidIpo(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'ipoCode',
+        'companyName',
+        'ipoName',
+        'ipoType',
+        'openDate',
+        'closeDate',
+        'allotmentDate',
+        'listingDate',
+        'priceBandMin',
+        'priceBandMax',
+        'lotSize',
+        'issueSize',
+        'notes',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        isStringInRange(data.ipoCode, 4, 30) &&
+        isStringInRange(data.companyName, 1, 120) &&
+        isStringInRange(data.ipoName, 1, 120) &&
+        data.ipoType in ['Mainboard', 'SME'] &&
+        isValidCalendarDate(data.openDate) &&
+        isValidCalendarDate(data.closeDate) &&
+        isValidOptionalCalendarDate(data.allotmentDate) &&
+        isValidOptionalCalendarDate(data.listingDate) &&
+        data.priceBandMin is number &&
+        data.priceBandMin >= 0 &&
+        data.priceBandMin <= 10000000 &&
+        data.priceBandMax is number &&
+        data.priceBandMax >= data.priceBandMin &&
+        data.priceBandMax <= 10000000 &&
+        data.lotSize is int &&
+        data.lotSize > 0 &&
+        data.lotSize <= 10000000 &&
+        isBoundedString(data.issueSize, 60) &&
+        isBoundedString(data.notes, 600) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidIpoApplication(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'customerId',
+        'customerName',
+        'bankAccountId',
+        'bankAccountLabel',
+        'tradingAccountId',
+        'tradingAccountLabel',
+        'ipoId',
+        'ipoName',
+        'applicationNumber',
+        'applicationDate',
+        'lotsApplied',
+        'appliedQuantity',
+        'appliedAmount',
+        'mandateAmount',
+        'allotmentStatus',
+        'allottedQuantity',
+        'allottedAmount',
+        'refundAmount',
+        'refundDate',
+        'applicationStatus',
+        'notes',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        isStringInRange(data.customerId, 1, 128) &&
+        isStringInRange(data.customerName, 1, 100) &&
+        isStringInRange(data.bankAccountId, 1, 128) &&
+        isStringInRange(data.bankAccountLabel, 1, 150) &&
+        isStringInRange(data.tradingAccountId, 1, 128) &&
+        isStringInRange(data.tradingAccountLabel, 1, 150) &&
+        isStringInRange(data.ipoId, 1, 128) &&
+        isStringInRange(data.ipoName, 1, 120) &&
+        isStringInRange(data.applicationNumber, 1, 50) &&
+        isValidCalendarDate(data.applicationDate) &&
+        data.lotsApplied is int &&
+        data.lotsApplied >= 1 &&
+        data.lotsApplied <= 1000000 &&
+        data.appliedQuantity is int &&
+        data.appliedQuantity >= 1 &&
+        data.appliedQuantity <= 100000000 &&
+        data.appliedAmount is number &&
+        data.appliedAmount >= 0 &&
+        data.appliedAmount <= 1000000000000 &&
+        data.mandateAmount is number &&
+        data.mandateAmount >= 0 &&
+        data.mandateAmount <= 1000000000000 &&
+        data.allotmentStatus in ['Pending', 'Allotted', 'Partially Allotted', 'Not Allotted'] &&
+        data.allottedQuantity is int &&
+        data.allottedQuantity >= 0 &&
+        data.allottedQuantity <= 100000000 &&
+        data.allottedAmount is number &&
+        data.allottedAmount >= 0 &&
+        data.allottedAmount <= 1000000000000 &&
+        data.refundAmount is number &&
+        data.refundAmount >= 0 &&
+        data.refundAmount <= 1000000000000 &&
+        isValidOptionalCalendarDate(data.refundDate) &&
+        data.applicationStatus in [
+          'Applied',
+          'Mandate Pending',
+          'Mandate Approved',
+          'Allotted',
+          'Partially Allotted',
+          'Not Allotted',
+          'Refund Pending',
+          'Refunded',
+          'Cancelled'
+        ] &&
+        isBoundedString(data.notes, 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidIpoTransaction(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'txCode',
+        'customerId',
+        'customerName',
+        'ipoId',
+        'ipoName',
+        'tradingAccountId',
+        'tradingAccountLabel',
+        'transactionType',
+        'transactionDate',
+        'quantity',
+        'pricePerShare',
+        'grossAmount',
+        'brokerage',
+        'otherCharges',
+        'netAmount',
+        'settlementStatus',
+        'postToLedger',
+        'remarks',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        isStringInRange(data.txCode, 4, 30) &&
+        isStringInRange(data.customerId, 1, 128) &&
+        isStringInRange(data.customerName, 1, 100) &&
+        isStringInRange(data.ipoId, 1, 128) &&
+        isStringInRange(data.ipoName, 1, 120) &&
+        isStringInRange(data.tradingAccountId, 1, 128) &&
+        isStringInRange(data.tradingAccountLabel, 1, 150) &&
+        data.transactionType in ['Buy', 'Sell'] &&
+        isValidCalendarDate(data.transactionDate) &&
+        data.quantity is int &&
+        data.quantity > 0 &&
+        data.quantity <= 100000000 &&
+        data.pricePerShare is number &&
+        data.pricePerShare > 0 &&
+        data.pricePerShare <= 10000000 &&
+        data.grossAmount is number &&
+        data.grossAmount >= 0 &&
+        data.grossAmount <= 1000000000000 &&
+        data.brokerage is number &&
+        data.brokerage >= 0 &&
+        data.brokerage <= 100000000 &&
+        data.otherCharges is number &&
+        data.otherCharges >= 0 &&
+        data.otherCharges <= 100000000 &&
+        data.netAmount is number &&
+        data.netAmount >= -1000000000000 &&
+        data.netAmount <= 1000000000000 &&
+        data.settlementStatus in ['Settled', 'Pending', 'Cancelled'] &&
+        data.postToLedger is bool &&
+        isBoundedString(data.remarks, 400) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidIpoRefund(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'customerId',
+        'customerName',
+        'ipoId',
+        'ipoName',
+        'applicationId',
+        'applicationNumber',
+        'bankAccountId',
+        'bankAccountLabel',
+        'refundAmount',
+        'refundDate',
+        'referenceNumber',
+        'refundStatus',
+        'notes',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        isStringInRange(data.customerId, 1, 128) &&
+        isStringInRange(data.customerName, 1, 100) &&
+        isStringInRange(data.ipoId, 1, 128) &&
+        isStringInRange(data.ipoName, 1, 120) &&
+        isStringInRange(data.applicationId, 1, 128) &&
+        isStringInRange(data.applicationNumber, 1, 50) &&
+        isStringInRange(data.bankAccountId, 1, 128) &&
+        isStringInRange(data.bankAccountLabel, 1, 150) &&
+        data.refundAmount is number &&
+        data.refundAmount > 0 &&
+        data.refundAmount <= 1000000000000 &&
+        isValidCalendarDate(data.refundDate) &&
+        isBoundedString(data.referenceNumber, 60) &&
+        data.refundStatus in ['Pending', 'Partial', 'Completed', 'Failed'] &&
+        isBoundedString(data.notes, 400) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidLedgerEntry(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'ledgerCode',
+        'date',
+        'tradingAccountId',
+        'tradingAccountLabel',
+        'customerId',
+        'customerName',
+        'transactionType',
+        'debitAmount',
+        'creditAmount',
+        'balanceAfter',
+        'description',
+        'referenceNumber',
+        'linkedIpoId',
+        'linkedTransactionId',
+        'adjustmentReason',
+        'createdAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        isStringInRange(data.ledgerCode, 4, 30) &&
+        isValidCalendarDate(data.date) &&
+        isStringInRange(data.tradingAccountId, 1, 128) &&
+        isStringInRange(data.tradingAccountLabel, 1, 150) &&
+        isStringInRange(data.customerId, 1, 128) &&
+        isStringInRange(data.customerName, 1, 100) &&
+        data.transactionType in [
+          'Opening Balance',
+          'Money Added',
+          'Money Withdrawn',
+          'IPO Purchase',
+          'Share Sale Proceeds',
+          'Brokerage Deduction',
+          'Other Charges',
+          'Refund',
+          'Manual Adjustment'
+        ] &&
+        data.debitAmount is number &&
+        data.debitAmount >= 0 &&
+        data.debitAmount <= 1000000000000 &&
+        data.creditAmount is number &&
+        data.creditAmount >= 0 &&
+        data.creditAmount <= 1000000000000 &&
+        !(data.debitAmount > 0 && data.creditAmount > 0) &&
+        (data.transactionType == 'Opening Balance' || data.debitAmount > 0 || data.creditAmount > 0) &&
+        data.balanceAfter is number &&
+        data.balanceAfter >= -1000000000000 &&
+        data.balanceAfter <= 1000000000000 &&
+        isBoundedString(data.description, 250) &&
+        isBoundedString(data.referenceNumber, 60) &&
+        isBoundedString(data.linkedIpoId, 128) &&
+        isBoundedString(data.linkedTransactionId, 128) &&
+        isBoundedString(data.adjustmentReason, 300) &&
+        (data.transactionType != 'Manual Adjustment' || data.adjustmentReason.size() >= 5) &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
+    }
+
+    function isValidFixedDeposit(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'customerId',
+        'customerName',
+        'bankAccountId',
+        'bankAccountLabel',
+        'bankName',
+        'fdNumber',
+        'principalAmount',
+        'interestRate',
+        'interestType',
+        'startDate',
+        'maturityDate',
+        'maturityAmount',
+        'expectedInterest',
+        'interestPayoutFrequency',
+        'status',
+        'notes',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        isStringInRange(data.customerId, 1, 128) &&
+        isStringInRange(data.customerName, 1, 100) &&
+        isStringInRange(data.bankAccountId, 1, 128) &&
+        isStringInRange(data.bankAccountLabel, 1, 150) &&
+        isStringInRange(data.bankName, 1, 100) &&
+        isStringInRange(data.fdNumber, 1, 60) &&
+        data.principalAmount is number &&
+        data.principalAmount > 0 &&
+        data.principalAmount <= 1000000000000 &&
+        data.interestRate is number &&
+        data.interestRate > 0 &&
+        data.interestRate <= 50 &&
+        data.interestType in ['Cumulative', 'Non-Cumulative', 'Simple'] &&
+        isValidCalendarDate(data.startDate) &&
+        isValidCalendarDate(data.maturityDate) &&
+        data.maturityAmount is number &&
+        data.maturityAmount >= data.principalAmount &&
+        data.maturityAmount <= 1000000000000 &&
+        data.expectedInterest is number &&
+        data.expectedInterest >= 0 &&
+        data.expectedInterest <= 1000000000000 &&
+        data.interestPayoutFrequency in ['On Maturity', 'Monthly', 'Quarterly', 'Half-Yearly', 'Yearly'] &&
+        data.status in ['Active', 'Matured', 'Closed Prematurely'] &&
+        isBoundedString(data.notes, 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidMutualFund(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'customerId',
+        'customerName',
+        'amcName',
+        'schemeName',
+        'schemeCategory',
+        'folioNumber',
+        'investmentType',
+        'investmentDate',
+        'investedAmount',
+        'unitsPurchased',
+        'navAtPurchase',
+        'currentUnits',
+        'manualValuation',
+        'valuationUpdatedAt',
+        'redemptions',
+        'redemptionAmount',
+        'redemptionDate',
+        'status',
+        'notes',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        isStringInRange(data.customerId, 1, 128) &&
+        isStringInRange(data.customerName, 1, 100) &&
+        isStringInRange(data.amcName, 1, 100) &&
+        isStringInRange(data.schemeName, 1, 140) &&
+        data.schemeCategory in ['Equity', 'Debt', 'Hybrid', 'ELSS', 'Index', 'Liquid', 'Other'] &&
+        isStringInRange(data.folioNumber, 1, 50) &&
+        data.investmentType in ['Lumpsum', 'SIP'] &&
+        isValidCalendarDate(data.investmentDate) &&
+        data.investedAmount is number &&
+        data.investedAmount > 0 &&
+        data.investedAmount <= 1000000000000 &&
+        data.unitsPurchased is number &&
+        data.unitsPurchased > 0 &&
+        data.unitsPurchased <= 10000000000 &&
+        data.navAtPurchase is number &&
+        data.navAtPurchase > 0 &&
+        data.navAtPurchase <= 10000000 &&
+        data.currentUnits is number &&
+        data.currentUnits >= 0 &&
+        data.currentUnits <= 10000000000 &&
+        (data.manualValuation == null || (data.manualValuation is number && data.manualValuation >= 0 && data.manualValuation <= 1000000000000)) &&
+        isValidOptionalCalendarDate(data.valuationUpdatedAt) &&
+        data.redemptions is list &&
+        data.redemptions.size() <= 100 &&
+        (data.redemptions.size() == 0 || isValidRedemptionEntry(data.redemptions[data.redemptions.size() - 1])) &&
+        data.redemptionAmount is number &&
+        data.redemptionAmount >= 0 &&
+        data.redemptionAmount <= 1000000000000 &&
+        isValidOptionalCalendarDate(data.redemptionDate) &&
+        data.status in ['Active', 'Partially Redeemed', 'Redeemed'] &&
+        isBoundedString(data.notes, 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidAuditLog(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'action',
+        'entityType',
+        'entityId',
+        'summary',
+        'createdAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        isStringInRange(data.action, 1, 60) &&
+        isStringInRange(data.entityType, 1, 40) &&
+        isBoundedString(data.entityId, 120) &&
+        isBoundedString(data.summary, 280) &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
+    }
+
+    function isValidPreferences(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'defaultBrokerageType',
+        'defaultBrokerageValue',
+        'defaultOtherChargesRate',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        data.defaultBrokerageType in ['flat', 'percentage'] &&
+        data.defaultBrokerageValue is number &&
+        data.defaultBrokerageValue >= 0 &&
+        data.defaultBrokerageValue <= 1000000 &&
+        data.defaultOtherChargesRate is number &&
+        data.defaultOtherChargesRate >= 0 &&
+        data.defaultOtherChargesRate <= 100 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -229,6 +1017,181 @@ service cloud.firestore {
         );
 
       allow delete: if false;
+
+      // 1. User-scoped Encryption Vault configuration ('encryption' doc only)
+      match /vaultConfig/{docId} {
+        allow read: if isOwner(userId) && docId == 'encryption';
+        allow create: if isOwner(userId) &&
+          docId == 'encryption' &&
+          isValidVaultConfig(request.resource.data, userId) &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          docId == 'encryption' &&
+          isValidVaultConfig(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid', 'createdAt']) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if false;
+      }
+
+      // 2. Customer directory (encrypted Aadhaar/PAN blobs only)
+      match /customers/{customerId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidCustomer(request.resource.data, userId) &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidCustomer(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid', 'customerCode', 'createdAt']) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      // 3. Bank accounts (encrypted account numbers + 11-char IFSC)
+      match /bankAccounts/{bankAccountId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidBankAccount(request.resource.data, userId) &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidBankAccount(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid', 'bankAccountCode', 'createdAt']) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      // 4. Trading accounts (NSDL/CDSL; openingBalance immutable after creation)
+      match /tradingAccounts/{tradingAccountId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidTradingAccount(request.resource.data, userId) &&
+          request.resource.data.currentBalance == request.resource.data.openingBalance &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidTradingAccount(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid', 'tradingAccountCode', 'openingBalance', 'createdAt']) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      // 5. Cards (PCI-safe metadata only: last 4 digits + expiry)
+      match /cards/{cardId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidCard(request.resource.data, userId) &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidCard(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid', 'cardCode', 'createdAt']) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      // 6a. IPO Master records
+      match /ipos/{ipoId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidIpo(request.resource.data, userId) &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidIpo(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid', 'ipoCode', 'createdAt']) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      // 6b. IPO Applications
+      match /ipoApplications/{applicationId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidIpoApplication(request.resource.data, userId) &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidIpoApplication(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid', 'createdAt']) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      // 6c. IPO Buy/Sell Transactions
+      match /ipoTransactions/{txId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidIpoTransaction(request.resource.data, userId) &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidIpoTransaction(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid', 'txCode', 'createdAt']) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      // 6d. IPO Refunds
+      match /ipoRefunds/{refundId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidIpoRefund(request.resource.data, userId) &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidIpoRefund(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid', 'createdAt']) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      // 7. Trading Account Ledger (append-only immutable financial audit trail)
+      match /tradingLedger/{entryId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidLedgerEntry(request.resource.data, userId);
+        allow update, delete: if false;
+      }
+
+      // 8a. Fixed Deposits
+      match /fixedDeposits/{fdId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidFixedDeposit(request.resource.data, userId) &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidFixedDeposit(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid', 'createdAt']) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      // 8b. Mutual Funds
+      match /mutualFunds/{mfId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidMutualFund(request.resource.data, userId) &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidMutualFund(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid', 'createdAt']) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      // 9. Security & Financial Audit Logs (append-only immutable log)
+      match /auditLogs/{logId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidAuditLog(request.resource.data, userId);
+        allow update, delete: if false;
+      }
+
+      // 10. User Settings ('preferences' doc only; delete forbidden)
+      match /settings/{settingId} {
+        allow read: if isOwner(userId) && settingId == 'preferences';
+        allow create: if isOwner(userId) &&
+          settingId == 'preferences' &&
+          isValidPreferences(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+          settingId == 'preferences' &&
+          isValidPreferences(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid']);
+        allow delete: if false;
+      }
     }
 
     // Atomic User ID uniqueness registry (no PII; single-doc collision check only)
