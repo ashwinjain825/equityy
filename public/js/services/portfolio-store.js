@@ -1,0 +1,1146 @@
+/**
+ * Multi-tenant Firestore portfolio data store.
+ * Every read, write, and transaction is strictly scoped to auth.currentUser.uid.
+ */
+
+import {
+  addDoc,
+  collection,
+  doc,
+  getDocs,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch
+} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
+import { auth, db } from "/firebase-config.js";
+import { recordAuditEvent } from "/js/services/audit-service.js";
+import {
+  encryptSensitiveValue,
+  maskAadhaar,
+  maskBankAccount,
+  maskPan
+} from "/js/services/crypto-vault.js";
+import {
+  calculateAgeFromDob,
+  containsForbiddenSecretPattern,
+  isValidAadhaar,
+  isValidIfsc,
+  isValidLastFourDigits,
+  isValidPan,
+  normalizeAadhaar,
+  normalizeIfsc,
+  normalizePan,
+  roundCurrency
+} from "/js/validation.js";
+
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+function generateCode(prefix) {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  let suffix = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    suffix += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
+  }
+  return `${prefix}-${suffix}`;
+}
+
+function requireOwnerUid() {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error("Authentication required. Please sign in again.");
+  }
+  return uid;
+}
+
+const initialState = () => ({
+  loaded: false,
+  customers: [],
+  bankAccounts: [],
+  tradingAccounts: [],
+  cards: [],
+  ipos: [],
+  ipoApplications: [],
+  ipoTransactions: [],
+  ipoRefunds: [],
+  tradingLedger: [],
+  fixedDeposits: [],
+  mutualFunds: [],
+  auditLogs: [],
+  preferences: {
+    defaultBrokerageType: "flat",
+    defaultBrokerageValue: 20,
+    defaultOtherChargesRate: 0
+  }
+});
+
+let storeState = initialState();
+let unsubscribers = [];
+const storeListeners = new Set();
+
+function emitStore() {
+  for (const fn of storeListeners) {
+    try {
+      fn(storeState);
+    } catch {
+      // Ignore subscriber render error
+    }
+  }
+}
+
+export function subscribePortfolioStore(fn) {
+  storeListeners.add(fn);
+  return () => storeListeners.delete(fn);
+}
+
+export function getPortfolioState() {
+  return storeState;
+}
+
+export function stopPortfolioSubscriptions() {
+  for (const unsub of unsubscribers) {
+    try {
+      unsub();
+    } catch {
+      // Ignore unsubscribe errors
+    }
+  }
+  unsubscribers = [];
+  storeState = initialState();
+  emitStore();
+}
+
+export function startPortfolioSubscriptions(uid, onError) {
+  stopPortfolioSubscriptions();
+  if (!uid) return;
+
+  const collections = [
+    ["customers", "createdAt", "desc"],
+    ["bankAccounts", "createdAt", "desc"],
+    ["tradingAccounts", "createdAt", "desc"],
+    ["cards", "createdAt", "desc"],
+    ["ipos", "openDate", "desc"],
+    ["ipoApplications", "applicationDate", "desc"],
+    ["ipoTransactions", "transactionDate", "desc"],
+    ["ipoRefunds", "refundDate", "desc"],
+    ["tradingLedger", "createdAt", "desc"],
+    ["fixedDeposits", "maturityDate", "asc"],
+    ["mutualFunds", "investmentDate", "desc"],
+    ["auditLogs", "createdAt", "desc"]
+  ];
+
+  const readyFlags = new Set();
+
+  for (const [name, orderField, dir] of collections) {
+    const q = query(collection(db, "users", uid, name), orderBy(orderField, dir));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        storeState = {
+          ...storeState,
+          [name]: snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        };
+        readyFlags.add(name);
+        if (readyFlags.size === collections.length) {
+          storeState.loaded = true;
+        }
+        emitStore();
+      },
+      (err) => {
+        if (onError) onError(err);
+      }
+    );
+    unsubscribers.push(unsub);
+  }
+
+  const prefUnsub = onSnapshot(
+    doc(db, "users", uid, "settings", "preferences"),
+    (snap) => {
+      if (snap.exists()) {
+        storeState = {
+          ...storeState,
+          preferences: { ...storeState.preferences, ...snap.data() }
+        };
+        emitStore();
+      }
+    },
+    () => {}
+  );
+  unsubscribers.push(prefUnsub);
+}
+
+// ---------- Customers ----------
+
+export async function saveCustomer(input, existingCustomer = null) {
+  const uid = requireOwnerUid();
+  const fullName = String(input.fullName || "").trim();
+  const displayName = String(input.displayName || "").trim();
+  const dateOfBirth = String(input.dateOfBirth || "").trim();
+  const mobile = String(input.mobile || "").trim();
+  const email = String(input.email || "").trim().toLowerCase();
+  const address = String(input.address || "").trim();
+  const notes = String(input.notes || "").trim();
+  const photoURL = String(input.photoURL || "").trim();
+
+  if (fullName.length < 2 || fullName.length > 100) {
+    throw new Error("Customer full name must be between 2 and 100 characters.");
+  }
+  if (displayName.length < 2 || displayName.length > 50) {
+    throw new Error("Customer short/display name must be between 2 and 50 characters.");
+  }
+
+  const calculatedAge = calculateAgeFromDob(dateOfBirth);
+  if (calculatedAge === null || calculatedAge < 0 || calculatedAge > 120) {
+    throw new Error("Enter a valid Date of Birth.");
+  }
+
+  const rawAadhaar = normalizeAadhaar(input.aadhaar);
+  const rawPan = normalizePan(input.pan);
+
+  if (rawAadhaar && !isValidAadhaar(rawAadhaar)) {
+    throw new Error("Aadhaar number must be exactly 12 digits.");
+  }
+  if (rawPan && !isValidPan(rawPan)) {
+    throw new Error("PAN must match the 10-character format (e.g. ABCDE1234F).");
+  }
+  if (containsForbiddenSecretPattern(notes)) {
+    throw new Error("Do not store CVVs, PINs, TPINs, or passwords in customer notes.");
+  }
+
+  let aadhaarMasked = existingCustomer?.aadhaarMasked || "";
+  let aadhaarEnc = existingCustomer?.aadhaarEnc || null;
+  if (rawAadhaar) {
+    aadhaarMasked = maskAadhaar(rawAadhaar);
+    aadhaarEnc = await encryptSensitiveValue(rawAadhaar);
+  } else if (input.clearAadhaar) {
+    aadhaarMasked = "";
+    aadhaarEnc = null;
+  }
+
+  let panMasked = existingCustomer?.panMasked || "";
+  let panEnc = existingCustomer?.panEnc || null;
+  if (rawPan) {
+    panMasked = maskPan(rawPan);
+    panEnc = await encryptSensitiveValue(rawPan);
+  } else if (input.clearPan) {
+    panMasked = "";
+    panEnc = null;
+  }
+
+  const payload = {
+    ownerUid: uid,
+    customerCode: existingCustomer?.customerCode || generateCode("CUST"),
+    fullName,
+    displayName,
+    photoURL,
+    dateOfBirth,
+    age: calculatedAge,
+    aadhaarMasked,
+    aadhaarEnc,
+    panMasked,
+    panEnc,
+    mobile,
+    email,
+    address,
+    notes,
+    status: existingCustomer?.status || "active",
+    updatedAt: serverTimestamp()
+  };
+
+  if (existingCustomer?.id) {
+    await updateDoc(doc(db, "users", uid, "customers", existingCustomer.id), payload);
+    await recordAuditEvent({
+      action: "CUSTOMER_UPDATED",
+      entityType: "customer",
+      entityId: existingCustomer.id,
+      summary: `Updated customer ${payload.customerCode} (${displayName}).`
+    });
+    return existingCustomer.id;
+  }
+
+  const ref = await addDoc(collection(db, "users", uid, "customers"), {
+    ...payload,
+    createdAt: serverTimestamp()
+  });
+  await recordAuditEvent({
+    action: "CUSTOMER_CREATED",
+    entityType: "customer",
+    entityId: ref.id,
+    summary: `Created customer ${payload.customerCode} (${displayName}).`
+  });
+  return ref.id;
+}
+
+export async function toggleCustomerArchive(customer) {
+  const uid = requireOwnerUid();
+  const nextStatus = customer.status === "archived" ? "active" : "archived";
+  await updateDoc(doc(db, "users", uid, "customers", customer.id), {
+    status: nextStatus,
+    updatedAt: serverTimestamp()
+  });
+  await recordAuditEvent({
+    action: nextStatus === "archived" ? "CUSTOMER_ARCHIVED" : "CUSTOMER_RESTORED",
+    entityType: "customer",
+    entityId: customer.id,
+    summary: `${nextStatus === "archived" ? "Archived" : "Restored"} customer ${customer.customerCode}.`
+  });
+}
+
+export function getCustomerLinkedCounts(customerId) {
+  const s = storeState;
+  return {
+    bankAccounts: s.bankAccounts.filter((x) => x.customerId === customerId).length,
+    tradingAccounts: s.tradingAccounts.filter((x) => x.customerId === customerId).length,
+    cards: s.cards.filter((x) => x.customerId === customerId).length,
+    ipoApplications: s.ipoApplications.filter((x) => x.customerId === customerId).length,
+    ipoTransactions: s.ipoTransactions.filter((x) => x.customerId === customerId).length,
+    fixedDeposits: s.fixedDeposits.filter((x) => x.customerId === customerId).length,
+    mutualFunds: s.mutualFunds.filter((x) => x.customerId === customerId).length
+  };
+}
+
+export async function deleteCustomerSafely(customer, { cascade = false } = {}) {
+  const uid = requireOwnerUid();
+  const counts = getCustomerLinkedCounts(customer.id);
+  const totalLinked = Object.values(counts).reduce((a, b) => a + b, 0);
+
+  if (totalLinked > 0 && !cascade) {
+    throw new Error(
+      `Cannot delete ${customer.displayName} while ${totalLinked} linked financial records exist. Archive the customer or confirm cascade removal.`
+    );
+  }
+
+  const batch = writeBatch(db);
+  if (cascade) {
+    const linkedCollections = [
+      "bankAccounts",
+      "tradingAccounts",
+      "cards",
+      "ipoApplications",
+      "ipoTransactions",
+      "ipoRefunds",
+      "fixedDeposits",
+      "mutualFunds"
+    ];
+    for (const colName of linkedCollections) {
+      for (const item of storeState[colName]) {
+        if (item.customerId === customer.id) {
+          batch.delete(doc(db, "users", uid, colName, item.id));
+        }
+      }
+    }
+  }
+  batch.delete(doc(db, "users", uid, "customers", customer.id));
+  await batch.commit();
+
+  await recordAuditEvent({
+    action: "CUSTOMER_DELETED",
+    entityType: "customer",
+    entityId: customer.id,
+    summary: `Deleted customer ${customer.customerCode}${cascade ? " with linked records" : ""}.`
+  });
+}
+
+// ---------- Bank Accounts ----------
+
+export async function saveBankAccount(input, existing = null) {
+  const uid = requireOwnerUid();
+  const customer = storeState.customers.find((c) => c.id === input.customerId);
+  if (!customer) throw new Error("Select a valid customer.");
+
+  const ifscCode = normalizeIfsc(input.ifscCode);
+  if (!isValidIfsc(ifscCode)) {
+    throw new Error("IFSC code must be 11 characters (e.g. HDFC0001234).");
+  }
+  if (containsForbiddenSecretPattern(input.notes)) {
+    throw new Error("Do not store banking passwords, UPI PINs, or OTPs in notes.");
+  }
+
+  const rawAcct = String(input.accountNumber || "").trim().replace(/\s+/g, "");
+  let accountNumberMasked = existing?.accountNumberMasked || "";
+  let accountNumberEnc = existing?.accountNumberEnc || null;
+  if (rawAcct) {
+    if (rawAcct.length < 6 || rawAcct.length > 26) {
+      throw new Error("Bank account number must be between 6 and 26 characters.");
+    }
+    accountNumberMasked = maskBankAccount(rawAcct);
+    accountNumberEnc = await encryptSensitiveValue(rawAcct);
+  }
+  if (!accountNumberEnc) {
+    throw new Error("Bank account number is required.");
+  }
+
+  const payload = {
+    ownerUid: uid,
+    customerId: customer.id,
+    customerName: customer.displayName,
+    bankAccountCode: existing?.bankAccountCode || generateCode("BNK"),
+    bankName: String(input.bankName || "").trim(),
+    accountHolderName: String(input.accountHolderName || "").trim(),
+    accountNumberMasked,
+    accountNumberEnc,
+    ifscCode,
+    bankCustomerId: String(input.bankCustomerId || "").trim(),
+    linkedMobile: String(input.linkedMobile || "").trim(),
+    branchName: String(input.branchName || "").trim(),
+    accountType: String(input.accountType || "Savings"),
+    status: existing?.status || String(input.status || "active"),
+    notes: String(input.notes || "").trim(),
+    updatedAt: serverTimestamp()
+  };
+
+  if (existing?.id) {
+    await updateDoc(doc(db, "users", uid, "bankAccounts", existing.id), payload);
+    await recordAuditEvent({
+      action: "BANK_ACCOUNT_UPDATED",
+      entityType: "bankAccount",
+      entityId: existing.id,
+      summary: `Updated bank account ${payload.bankAccountCode} (${payload.bankName}).`
+    });
+    return existing.id;
+  }
+
+  const ref = await addDoc(collection(db, "users", uid, "bankAccounts"), {
+    ...payload,
+    createdAt: serverTimestamp()
+  });
+  await recordAuditEvent({
+    action: "BANK_ACCOUNT_CREATED",
+    entityType: "bankAccount",
+    entityId: ref.id,
+    summary: `Added bank account ${payload.bankAccountCode} (${payload.bankName}) for ${customer.displayName}.`
+  });
+  return ref.id;
+}
+
+export async function toggleBankAccountArchive(account) {
+  const uid = requireOwnerUid();
+  const nextStatus = account.status === "archived" ? "active" : "archived";
+  await updateDoc(doc(db, "users", uid, "bankAccounts", account.id), {
+    status: nextStatus,
+    updatedAt: serverTimestamp()
+  });
+}
+
+// ---------- Trading Accounts & Independent Ledger ----------
+
+export async function saveTradingAccount(input, existing = null) {
+  const uid = requireOwnerUid();
+  const customer = storeState.customers.find((c) => c.id === input.customerId);
+  if (!customer) throw new Error("Select a valid customer.");
+
+  if (containsForbiddenSecretPattern(input.notes)) {
+    throw new Error("Do not store broker passwords, TPINs, or OTPs in trading account notes.");
+  }
+
+  const basePayload = {
+    ownerUid: uid,
+    customerId: customer.id,
+    customerName: customer.displayName,
+    tradingAccountCode: existing?.tradingAccountCode || generateCode("TRD"),
+    brokerName: String(input.brokerName || "").trim(),
+    tradingCode: String(input.tradingCode || "").trim().toUpperCase(),
+    dematNumber: String(input.dematNumber || "").trim(),
+    depository: input.depository === "NSDL" ? "NSDL" : "CDSL",
+    linkedMobile: String(input.linkedMobile || "").trim(),
+    linkedEmail: String(input.linkedEmail || "").trim().toLowerCase(),
+    accountHolderName: String(input.accountHolderName || "").trim(),
+    status: existing?.status || String(input.status || "active"),
+    notes: String(input.notes || "").trim(),
+    updatedAt: serverTimestamp()
+  };
+
+  if (existing?.id) {
+    // Never allow silent balance modifications during metadata edits
+    await updateDoc(doc(db, "users", uid, "tradingAccounts", existing.id), basePayload);
+    return existing.id;
+  }
+
+  const openingBalance = roundCurrency(input.openingBalance || 0);
+  if (openingBalance < 0) {
+    throw new Error("Opening balance cannot be negative.");
+  }
+
+  const acctRef = doc(collection(db, "users", uid, "tradingAccounts"));
+  const ledgerRef = doc(collection(db, "users", uid, "tradingLedger"));
+
+  await runTransaction(db, async (tx) => {
+    tx.set(acctRef, {
+      ...basePayload,
+      openingBalance,
+      currentBalance: openingBalance,
+      createdAt: serverTimestamp()
+    });
+    tx.set(ledgerRef, {
+      ownerUid: uid,
+      ledgerCode: generateCode("LDG"),
+      date: new Date().toISOString().split("T")[0],
+      tradingAccountId: acctRef.id,
+      tradingAccountLabel: `${basePayload.brokerName} (${basePayload.tradingCode})`,
+      customerId: customer.id,
+      customerName: customer.displayName,
+      transactionType: "Opening Balance",
+      debitAmount: 0,
+      creditAmount: openingBalance,
+      balanceAfter: openingBalance,
+      description: "Initial trading account opening balance",
+      referenceNumber: "",
+      linkedIpoId: "",
+      linkedTransactionId: "",
+      adjustmentReason: "",
+      createdAt: serverTimestamp()
+    });
+  });
+
+  await recordAuditEvent({
+    action: "TRADING_ACCOUNT_CREATED",
+    entityType: "tradingAccount",
+    entityId: acctRef.id,
+    summary: `Created trading account ${basePayload.tradingAccountCode} (${basePayload.brokerName}).`
+  });
+  return acctRef.id;
+}
+
+export async function toggleTradingAccountArchive(account) {
+  const uid = requireOwnerUid();
+  const nextStatus = account.status === "archived" ? "active" : "archived";
+  await updateDoc(doc(db, "users", uid, "tradingAccounts", account.id), {
+    status: nextStatus,
+    updatedAt: serverTimestamp()
+  });
+}
+
+export async function postTradingLedgerEntry(input) {
+  const uid = requireOwnerUid();
+  const tradingAccount = storeState.tradingAccounts.find((t) => t.id === input.tradingAccountId);
+  if (!tradingAccount) throw new Error("Select a valid trading account.");
+
+  const transactionType = String(input.transactionType || "");
+  const debitAmount = roundCurrency(input.debitAmount || 0);
+  const creditAmount = roundCurrency(input.creditAmount || 0);
+  const referenceNumber = String(input.referenceNumber || "").trim();
+  const adjustmentReason = String(input.adjustmentReason || "").trim();
+  const description = String(input.description || "").trim();
+  const date = String(input.date || new Date().toISOString().split("T")[0]).trim();
+
+  if (debitAmount < 0 || creditAmount < 0 || (debitAmount === 0 && creditAmount === 0)) {
+    throw new Error("Enter either a positive debit or credit amount.");
+  }
+  if (debitAmount > 0 && creditAmount > 0) {
+    throw new Error("A single ledger entry cannot have both debit and credit amounts.");
+  }
+  if (transactionType === "Manual Adjustment" && adjustmentReason.length < 5) {
+    throw new Error("Manual adjustments require a clear audit reason (at least 5 characters).");
+  }
+
+  // Prevent duplicate transaction entries when a reference number is provided
+  if (referenceNumber) {
+    const dupQuery = query(
+      collection(db, "users", uid, "tradingLedger"),
+      where("tradingAccountId", "==", tradingAccount.id),
+      where("referenceNumber", "==", referenceNumber)
+    );
+    const dupSnap = await getDocs(dupQuery);
+    if (!dupSnap.empty) {
+      throw new Error(`Duplicate reference number "${referenceNumber}" already exists for this trading account.`);
+    }
+  }
+
+  const acctRef = doc(db, "users", uid, "tradingAccounts", tradingAccount.id);
+  const ledgerRef = doc(collection(db, "users", uid, "tradingLedger"));
+
+  const finalBalance = await runTransaction(db, async (tx) => {
+    const acctSnap = await tx.get(acctRef);
+    if (!acctSnap.exists()) {
+      throw new Error("Trading account no longer exists.");
+    }
+    const prevBalance = roundCurrency(acctSnap.data().currentBalance || 0);
+    const nextBalance = roundCurrency(prevBalance + creditAmount - debitAmount);
+
+    tx.update(acctRef, {
+      currentBalance: nextBalance,
+      updatedAt: serverTimestamp()
+    });
+
+    tx.set(ledgerRef, {
+      ownerUid: uid,
+      ledgerCode: generateCode("LDG"),
+      date,
+      tradingAccountId: tradingAccount.id,
+      tradingAccountLabel: `${tradingAccount.brokerName} (${tradingAccount.tradingCode})`,
+      customerId: tradingAccount.customerId,
+      customerName: tradingAccount.customerName,
+      transactionType,
+      debitAmount,
+      creditAmount,
+      balanceAfter: nextBalance,
+      description,
+      referenceNumber,
+      linkedIpoId: String(input.linkedIpoId || ""),
+      linkedTransactionId: String(input.linkedTransactionId || ""),
+      adjustmentReason,
+      createdAt: serverTimestamp()
+    });
+
+    return nextBalance;
+  });
+
+  if (transactionType === "Manual Adjustment") {
+    await recordAuditEvent({
+      action: "LEDGER_MANUAL_ADJUSTMENT",
+      entityType: "tradingAccount",
+      entityId: tradingAccount.id,
+      summary: `Manual adjustment on ${tradingAccount.tradingAccountCode}: ${adjustmentReason}`
+    });
+  }
+
+  return { ledgerId: ledgerRef.id, balanceAfter: finalBalance };
+}
+
+// ---------- Debit & Credit Cards (PCI-Compliant Metadata Only) ----------
+
+export async function saveCardMetadata(input, existing = null) {
+  const uid = requireOwnerUid();
+  const customer = storeState.customers.find((c) => c.id === input.customerId);
+  if (!customer) throw new Error("Select a valid customer.");
+
+  const lastFourDigits = String(input.lastFourDigits || "").trim();
+  if (!isValidLastFourDigits(lastFourDigits)) {
+    throw new Error("Enter only the last 4 digits of the card number.");
+  }
+  const expiryMonth = Number(input.expiryMonth);
+  const expiryYear = Number(input.expiryYear);
+  if (!Number.isInteger(expiryMonth) || expiryMonth < 1 || expiryMonth > 12) {
+    throw new Error("Expiry month must be between 1 and 12.");
+  }
+  if (!Number.isInteger(expiryYear) || expiryYear < 2020 || expiryYear > 2099) {
+    throw new Error("Expiry year must be between 2020 and 2099.");
+  }
+  if (containsForbiddenSecretPattern(input.notes)) {
+    throw new Error("Security policy violation: never enter CVV, CVC, PIN, or OTP anywhere.");
+  }
+
+  const payload = {
+    ownerUid: uid,
+    customerId: customer.id,
+    customerName: customer.displayName,
+    cardCode: existing?.cardCode || generateCode("CRD"),
+    cardName: String(input.cardName || "").trim(),
+    issuerBank: String(input.issuerBank || "").trim(),
+    cardholderName: String(input.cardholderName || "").trim(),
+    lastFourDigits,
+    expiryMonth,
+    expiryYear,
+    cardNetwork: String(input.cardNetwork || "Visa"),
+    cardType: input.cardType === "Credit" ? "Credit" : "Debit",
+    status: existing?.status || "active",
+    notes: String(input.notes || "").trim(),
+    updatedAt: serverTimestamp()
+  };
+
+  if (existing?.id) {
+    await updateDoc(doc(db, "users", uid, "cards", existing.id), payload);
+    return existing.id;
+  }
+
+  const ref = await addDoc(collection(db, "users", uid, "cards"), {
+    ...payload,
+    createdAt: serverTimestamp()
+  });
+  return ref.id;
+}
+
+// ---------- IPO Master, Applications, Transactions & Refunds ----------
+
+export async function saveIpoMaster(input, existing = null) {
+  const uid = requireOwnerUid();
+  const priceBandMin = roundCurrency(input.priceBandMin || 0);
+  const priceBandMax = roundCurrency(input.priceBandMax || 0);
+  const lotSize = Number(input.lotSize);
+
+  if (priceBandMax < priceBandMin) {
+    throw new Error("Max price band cannot be less than min price band.");
+  }
+  if (!Number.isInteger(lotSize) || lotSize <= 0) {
+    throw new Error("Lot size must be a positive whole number.");
+  }
+
+  const payload = {
+    ownerUid: uid,
+    ipoCode: existing?.ipoCode || generateCode("IPO"),
+    companyName: String(input.companyName || "").trim(),
+    ipoName: String(input.ipoName || "").trim(),
+    ipoType: input.ipoType === "SME" ? "SME" : "Mainboard",
+    openDate: String(input.openDate || "").trim(),
+    closeDate: String(input.closeDate || "").trim(),
+    allotmentDate: String(input.allotmentDate || "").trim(),
+    listingDate: String(input.listingDate || "").trim(),
+    priceBandMin,
+    priceBandMax,
+    lotSize,
+    issueSize: String(input.issueSize || "").trim(),
+    notes: String(input.notes || "").trim(),
+    updatedAt: serverTimestamp()
+  };
+
+  if (existing?.id) {
+    await updateDoc(doc(db, "users", uid, "ipos", existing.id), payload);
+    return existing.id;
+  }
+  const ref = await addDoc(collection(db, "users", uid, "ipos"), {
+    ...payload,
+    createdAt: serverTimestamp()
+  });
+  return ref.id;
+}
+
+export async function saveIpoApplication(input, existing = null) {
+  const uid = requireOwnerUid();
+  const customer = storeState.customers.find((c) => c.id === input.customerId);
+  const bank = storeState.bankAccounts.find((b) => b.id === input.bankAccountId);
+  const trading = storeState.tradingAccounts.find((t) => t.id === input.tradingAccountId);
+  const ipo = storeState.ipos.find((i) => i.id === input.ipoId);
+
+  if (!customer || !bank || !trading || !ipo) {
+    throw new Error("Customer, Bank Account, Trading Account, and IPO are all required.");
+  }
+
+  const lotsApplied = Number(input.lotsApplied);
+  const appliedQuantity = Number(input.appliedQuantity || lotsApplied * ipo.lotSize);
+  const appliedAmount = roundCurrency(input.appliedAmount || 0);
+  const mandateAmount = roundCurrency(input.mandateAmount ?? appliedAmount);
+  const allottedQuantity = Number(input.allottedQuantity || 0);
+  const allottedAmount = roundCurrency(input.allottedAmount || 0);
+  const refundAmount = roundCurrency(input.refundAmount || 0);
+
+  const payload = {
+    ownerUid: uid,
+    customerId: customer.id,
+    customerName: customer.displayName,
+    bankAccountId: bank.id,
+    bankAccountLabel: `${bank.bankName} (${bank.accountNumberMasked})`,
+    tradingAccountId: trading.id,
+    tradingAccountLabel: `${trading.brokerName} (${trading.tradingCode})`,
+    ipoId: ipo.id,
+    ipoName: ipo.ipoName,
+    applicationNumber: String(input.applicationNumber || "").trim(),
+    applicationDate: String(input.applicationDate || "").trim(),
+    lotsApplied,
+    appliedQuantity,
+    appliedAmount,
+    mandateAmount,
+    allotmentStatus: String(input.allotmentStatus || "Pending"),
+    allottedQuantity,
+    allottedAmount,
+    refundAmount,
+    refundDate: String(input.refundDate || "").trim(),
+    applicationStatus: String(input.applicationStatus || "Applied"),
+    notes: String(input.notes || "").trim(),
+    updatedAt: serverTimestamp()
+  };
+
+  if (existing?.id) {
+    await updateDoc(doc(db, "users", uid, "ipoApplications", existing.id), payload);
+    return existing.id;
+  }
+  const ref = await addDoc(collection(db, "users", uid, "ipoApplications"), {
+    ...payload,
+    createdAt: serverTimestamp()
+  });
+  return ref.id;
+}
+
+export function computeSuggestedBrokerage(grossAmount) {
+  const prefs = storeState.preferences || {};
+  if (prefs.defaultBrokerageType === "percentage") {
+    return roundCurrency((grossAmount * Number(prefs.defaultBrokerageValue || 0)) / 100);
+  }
+  return roundCurrency(prefs.defaultBrokerageValue || 0);
+}
+
+export async function saveIpoTransaction(input) {
+  const uid = requireOwnerUid();
+  const customer = storeState.customers.find((c) => c.id === input.customerId);
+  const ipo = storeState.ipos.find((i) => i.id === input.ipoId);
+  const trading = storeState.tradingAccounts.find((t) => t.id === input.tradingAccountId);
+  if (!customer || !ipo || !trading) {
+    throw new Error("Customer, IPO, and Trading Account are required.");
+  }
+
+  const transactionType = input.transactionType === "Sell" ? "Sell" : "Buy";
+  const quantity = Number(input.quantity);
+  const pricePerShare = roundCurrency(input.pricePerShare);
+  if (!Number.isInteger(quantity) || quantity <= 0 || pricePerShare <= 0) {
+    throw new Error("Quantity and price per share must be positive.");
+  }
+
+  const grossAmount = roundCurrency(quantity * pricePerShare);
+  const brokerage = roundCurrency(input.brokerage ?? computeSuggestedBrokerage(grossAmount));
+  const otherCharges = roundCurrency(input.otherCharges || 0);
+  const netAmount =
+    transactionType === "Buy"
+      ? roundCurrency(grossAmount + brokerage + otherCharges)
+      : roundCurrency(grossAmount - brokerage - otherCharges);
+
+  const settlementStatus = String(input.settlementStatus || "Settled");
+  const postToLedger = Boolean(input.postToLedger) && settlementStatus === "Settled";
+  const transactionDate = String(input.transactionDate || new Date().toISOString().split("T")[0]);
+  const remarks = String(input.remarks || "").trim();
+
+  const txRef = doc(collection(db, "users", uid, "ipoTransactions"));
+  const txCode = generateCode("ITX");
+
+  if (postToLedger) {
+    const acctRef = doc(db, "users", uid, "tradingAccounts", trading.id);
+    const ledgerRef = doc(collection(db, "users", uid, "tradingLedger"));
+
+    await runTransaction(db, async (tx) => {
+      const acctSnap = await tx.get(acctRef);
+      if (!acctSnap.exists()) throw new Error("Trading account not found.");
+      const prevBal = roundCurrency(acctSnap.data().currentBalance || 0);
+      const debitAmount = transactionType === "Buy" ? netAmount : 0;
+      const creditAmount = transactionType === "Sell" ? netAmount : 0;
+      const nextBal = roundCurrency(prevBal + creditAmount - debitAmount);
+
+      tx.update(acctRef, { currentBalance: nextBal, updatedAt: serverTimestamp() });
+      tx.set(txRef, {
+        ownerUid: uid,
+        txCode,
+        customerId: customer.id,
+        customerName: customer.displayName,
+        ipoId: ipo.id,
+        ipoName: ipo.ipoName,
+        tradingAccountId: trading.id,
+        tradingAccountLabel: `${trading.brokerName} (${trading.tradingCode})`,
+        transactionType,
+        transactionDate,
+        quantity,
+        pricePerShare,
+        grossAmount,
+        brokerage,
+        otherCharges,
+        netAmount,
+        settlementStatus,
+        postToLedger: true,
+        remarks,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+      tx.set(ledgerRef, {
+        ownerUid: uid,
+        ledgerCode: generateCode("LDG"),
+        date: transactionDate,
+        tradingAccountId: trading.id,
+        tradingAccountLabel: `${trading.brokerName} (${trading.tradingCode})`,
+        customerId: customer.id,
+        customerName: customer.displayName,
+        transactionType: transactionType === "Buy" ? "IPO Purchase" : "Share Sale Proceeds",
+        debitAmount,
+        creditAmount,
+        balanceAfter: nextBal,
+        description: `${ipo.ipoName} (${transactionType} ${quantity} @ ${pricePerShare})`,
+        referenceNumber: txCode,
+        linkedIpoId: ipo.id,
+        linkedTransactionId: txRef.id,
+        adjustmentReason: "",
+        createdAt: serverTimestamp()
+      });
+    });
+  } else {
+    await setDoc(txRef, {
+      ownerUid: uid,
+      txCode,
+      customerId: customer.id,
+      customerName: customer.displayName,
+      ipoId: ipo.id,
+      ipoName: ipo.ipoName,
+      tradingAccountId: trading.id,
+      tradingAccountLabel: `${trading.brokerName} (${trading.tradingCode})`,
+      transactionType,
+      transactionDate,
+      quantity,
+      pricePerShare,
+      grossAmount,
+      brokerage,
+      otherCharges,
+      netAmount,
+      settlementStatus,
+      postToLedger: false,
+      remarks,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+  }
+
+  return txRef.id;
+}
+
+export function calculateIpoPositionMetrics(transactions) {
+  let boughtQty = 0;
+  let soldQty = 0;
+  let totalBuyNet = 0;
+  let totalSellNet = 0;
+  let totalBrokerage = 0;
+  let totalOtherCharges = 0;
+
+  // Compute weighted average cost basis for realized P&L on sold shares
+  const sorted = [...transactions]
+    .filter((t) => t.settlementStatus !== "Cancelled")
+    .sort((a, b) => String(a.transactionDate).localeCompare(String(b.transactionDate)));
+
+  let openQty = 0;
+  let openCost = 0;
+  let realizedPnl = 0;
+
+  for (const tx of sorted) {
+    const qty = Number(tx.quantity || 0);
+    const net = Number(tx.netAmount || 0);
+    totalBrokerage += Number(tx.brokerage || 0);
+    totalOtherCharges += Number(tx.otherCharges || 0);
+
+    if (tx.transactionType === "Buy") {
+      boughtQty += qty;
+      totalBuyNet += net;
+      openQty += qty;
+      openCost += net;
+    } else {
+      soldQty += qty;
+      totalSellNet += net;
+      if (openQty > 0) {
+        const avgCostPerShare = openCost / openQty;
+        const matchedQty = Math.min(qty, openQty);
+        const costOfSold = avgCostPerShare * matchedQty;
+        realizedPnl += net - costOfSold;
+        openQty -= matchedQty;
+        openCost -= costOfSold;
+      } else {
+        realizedPnl += net;
+      }
+    }
+  }
+
+  return {
+    boughtQty,
+    soldQty,
+    remainingQty: Math.max(0, boughtQty - soldQty),
+    totalBuyNet: roundCurrency(totalBuyNet),
+    totalSellNet: roundCurrency(totalSellNet),
+    totalBrokerage: roundCurrency(totalBrokerage),
+    totalOtherCharges: roundCurrency(totalOtherCharges),
+    realizedPnl: roundCurrency(realizedPnl)
+  };
+}
+
+export async function saveIpoRefund(input, existing = null) {
+  const uid = requireOwnerUid();
+  const app = storeState.ipoApplications.find((a) => a.id === input.applicationId);
+  const bank = storeState.bankAccounts.find((b) => b.id === input.bankAccountId);
+  if (!app || !bank) {
+    throw new Error("Select a valid IPO Application and Bank Account.");
+  }
+  const refundAmount = roundCurrency(input.refundAmount);
+  if (refundAmount <= 0) {
+    throw new Error("Refund amount must be greater than zero.");
+  }
+
+  const payload = {
+    ownerUid: uid,
+    customerId: app.customerId,
+    customerName: app.customerName,
+    ipoId: app.ipoId,
+    ipoName: app.ipoName,
+    applicationId: app.id,
+    applicationNumber: app.applicationNumber,
+    bankAccountId: bank.id,
+    bankAccountLabel: `${bank.bankName} (${bank.accountNumberMasked})`,
+    refundAmount,
+    refundDate: String(input.refundDate || "").trim(),
+    referenceNumber: String(input.referenceNumber || "").trim(),
+    refundStatus: String(input.refundStatus || "Completed"),
+    notes: String(input.notes || "").trim(),
+    updatedAt: serverTimestamp()
+  };
+
+  if (existing?.id) {
+    await updateDoc(doc(db, "users", uid, "ipoRefunds", existing.id), payload);
+    return existing.id;
+  }
+  const ref = await addDoc(collection(db, "users", uid, "ipoRefunds"), {
+    ...payload,
+    createdAt: serverTimestamp()
+  });
+  return ref.id;
+}
+
+// ---------- Fixed Deposits ----------
+
+export async function saveFixedDeposit(input, existing = null) {
+  const uid = requireOwnerUid();
+  const customer = storeState.customers.find((c) => c.id === input.customerId);
+  const bank = storeState.bankAccounts.find((b) => b.id === input.bankAccountId);
+  if (!customer || !bank) {
+    throw new Error("Customer and Bank Account are required.");
+  }
+
+  const principalAmount = roundCurrency(input.principalAmount);
+  const interestRate = roundCurrency(input.interestRate);
+  const maturityAmount = roundCurrency(input.maturityAmount);
+  if (principalAmount <= 0 || maturityAmount < principalAmount) {
+    throw new Error("Principal must be positive and maturity amount must be >= principal.");
+  }
+
+  const expectedInterest = roundCurrency(maturityAmount - principalAmount);
+  const payload = {
+    ownerUid: uid,
+    customerId: customer.id,
+    customerName: customer.displayName,
+    bankAccountId: bank.id,
+    bankAccountLabel: `${bank.bankName} (${bank.accountNumberMasked})`,
+    bankName: bank.bankName,
+    fdNumber: String(input.fdNumber || "").trim(),
+    principalAmount,
+    interestRate,
+    interestType: String(input.interestType || "Cumulative"),
+    startDate: String(input.startDate || "").trim(),
+    maturityDate: String(input.maturityDate || "").trim(),
+    maturityAmount,
+    expectedInterest,
+    interestPayoutFrequency: String(input.interestPayoutFrequency || "On Maturity"),
+    status: String(input.status || "Active"),
+    notes: String(input.notes || "").trim(),
+    updatedAt: serverTimestamp()
+  };
+
+  if (existing?.id) {
+    await updateDoc(doc(db, "users", uid, "fixedDeposits", existing.id), payload);
+    return existing.id;
+  }
+  const ref = await addDoc(collection(db, "users", uid, "fixedDeposits"), {
+    ...payload,
+    createdAt: serverTimestamp()
+  });
+  return ref.id;
+}
+
+// ---------- Mutual Funds ----------
+
+export async function saveMutualFund(input, existing = null) {
+  const uid = requireOwnerUid();
+  const customer = storeState.customers.find((c) => c.id === input.customerId);
+  if (!customer) throw new Error("Select a valid customer.");
+
+  const investedAmount = roundCurrency(input.investedAmount);
+  const unitsPurchased = roundCurrency(input.unitsPurchased);
+  const navAtPurchase = roundCurrency(input.navAtPurchase);
+  const currentUnits = roundCurrency(input.currentUnits ?? unitsPurchased);
+  const manualValuation =
+    input.manualValuation === "" || input.manualValuation === null || input.manualValuation === undefined
+      ? null
+      : roundCurrency(input.manualValuation);
+
+  if (investedAmount <= 0 || unitsPurchased <= 0 || navAtPurchase <= 0) {
+    throw new Error("Invested amount, units purchased, and NAV must be positive.");
+  }
+
+  const payload = {
+    ownerUid: uid,
+    customerId: customer.id,
+    customerName: customer.displayName,
+    amcName: String(input.amcName || "").trim(),
+    schemeName: String(input.schemeName || "").trim(),
+    schemeCategory: String(input.schemeCategory || "Equity"),
+    folioNumber: String(input.folioNumber || "").trim(),
+    investmentType: input.investmentType === "SIP" ? "SIP" : "Lumpsum",
+    investmentDate: String(input.investmentDate || "").trim(),
+    investedAmount,
+    unitsPurchased,
+    navAtPurchase,
+    currentUnits,
+    manualValuation,
+    valuationUpdatedAt: manualValuation !== null ? new Date().toISOString().split("T")[0] : "",
+    redemptions: existing?.redemptions || [],
+    redemptionAmount: roundCurrency(existing?.redemptionAmount || 0),
+    redemptionDate: existing?.redemptionDate || "",
+    status:
+      currentUnits <= 0
+        ? "Redeemed"
+        : currentUnits < unitsPurchased
+          ? "Partially Redeemed"
+          : "Active",
+    notes: String(input.notes || "").trim(),
+    updatedAt: serverTimestamp()
+  };
+
+  if (existing?.id) {
+    await updateDoc(doc(db, "users", uid, "mutualFunds", existing.id), payload);
+    return existing.id;
+  }
+  const ref = await addDoc(collection(db, "users", uid, "mutualFunds"), {
+    ...payload,
+    createdAt: serverTimestamp()
+  });
+  return ref.id;
+}
+
+export async function recordMutualFundRedemption(mfId, redemption) {
+  const uid = requireOwnerUid();
+  const mf = storeState.mutualFunds.find((m) => m.id === mfId);
+  if (!mf) throw new Error("Mutual fund record not found.");
+
+  const units = roundCurrency(redemption.units);
+  const amount = roundCurrency(redemption.amount);
+  const nav = roundCurrency(redemption.nav || (units > 0 ? amount / units : 0));
+  const date = String(redemption.date || new Date().toISOString().split("T")[0]);
+
+  if (units <= 0 || units > mf.currentUnits) {
+    throw new Error(`Redemption units must be between 0.01 and ${mf.currentUnits}.`);
+  }
+  if (amount <= 0) {
+    throw new Error("Redemption amount must be positive.");
+  }
+
+  const nextUnits = roundCurrency(mf.currentUnits - units);
+  const nextRedemptionAmount = roundCurrency((mf.redemptionAmount || 0) + amount);
+  const nextHistory = [
+    ...(Array.isArray(mf.redemptions) ? mf.redemptions : []),
+    {
+      date,
+      units,
+      amount,
+      nav,
+      remarks: String(redemption.remarks || "").trim()
+    }
+  ].slice(-100);
+
+  await updateDoc(doc(db, "users", uid, "mutualFunds", mfId), {
+    currentUnits: nextUnits,
+    redemptions: nextHistory,
+    redemptionAmount: nextRedemptionAmount,
+    redemptionDate: date,
+    status: nextUnits <= 0 ? "Redeemed" : "Partially Redeemed",
+    updatedAt: serverTimestamp()
+  });
+}
+
+// ---------- Preferences (Brokerage Rules) ----------
+
+export async function saveBrokeragePreferences(input) {
+  const uid = requireOwnerUid();
+  const defaultBrokerageType = input.defaultBrokerageType === "percentage" ? "percentage" : "flat";
+  const defaultBrokerageValue = roundCurrency(input.defaultBrokerageValue || 0);
+  const defaultOtherChargesRate = roundCurrency(input.defaultOtherChargesRate || 0);
+
+  await setDoc(doc(db, "users", uid, "settings", "preferences"), {
+    ownerUid: uid,
+    defaultBrokerageType,
+    defaultBrokerageValue,
+    defaultOtherChargesRate,
+    updatedAt: serverTimestamp()
+  });
+}
