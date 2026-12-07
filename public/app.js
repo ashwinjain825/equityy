@@ -66,7 +66,7 @@ import {
   validateDobBounds
 } from "/js/validation.js";
 import { ensureVaultUnlocked } from "/js/views/components.js";
-import { renderCustomersView } from "/js/views/customers-view.js";
+import { clearRevealedSecrets, renderCustomersView } from "/js/views/customers-view.js";
 import { renderFinancialDashboard } from "/js/views/dashboard-view.js";
 import { renderFixedDepositsView, renderMutualFundsView } from "/js/views/investments-view.js";
 import { renderIpoView } from "/js/views/ipo-view.js";
@@ -280,6 +280,10 @@ function navigateTo(targetPath, { replace = false } = {}) {
   updateBrowserUrl(resolved, { replace });
 
   if (isRouteChanged) {
+    const { customerId } = parseWorkspacePath(resolved);
+    if (!customerId) {
+      clearRevealedSecrets();
+    }
     showActiveRouteView(resolved);
     closeMobileSidebar();
     if (resolved === ROUTES.LOGIN) {
@@ -299,6 +303,10 @@ function syncRoute() {
   appState.currentRoute = resolved;
   updateBrowserUrl(resolved, { replace: true });
   if (isRouteChanged) {
+    const { customerId } = parseWorkspacePath(resolved);
+    if (!customerId) {
+      clearRevealedSecrets();
+    }
     showActiveRouteView(resolved);
   }
   if (isWorkspaceRoute(resolved)) {
@@ -438,6 +446,7 @@ function clearSensitiveDomState() {
   populatedSetupUid = null;
   subscribedPortfolioUid = null;
   googlePhotoCache = "";
+  clearRevealedSecrets();
   stopPortfolioSubscriptions();
   resetVaultSession();
   workspaceOutlet.replaceChildren();

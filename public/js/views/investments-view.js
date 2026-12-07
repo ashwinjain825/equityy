@@ -55,11 +55,10 @@ function openFdModal(state, existing = null) {
 
       function populateBanks(cid) {
         const list = state.bankAccounts.filter((b) => b.customerId === cid && (b.status !== "archived" || b.id === existing?.bankAccountId));
-        bankSelect.replaceChildren(
-          list.length
-            ? list.map((b) => el("option", { value: b.id, selected: b.id === existing?.bankAccountId }, `${b.bankName} (${b.accountNumberMasked})`))
-            : [el("option", { value: "" }, "No bank accounts for customer")]
-        );
+        const options = list.length
+          ? list.map((b) => el("option", { value: b.id, selected: b.id === existing?.bankAccountId }, `${b.bankName} (${b.accountNumberMasked})`))
+          : [el("option", { value: "" }, "No bank accounts for customer")];
+        bankSelect.replaceChildren(...options);
       }
       populateBanks(custSelect.value);
       custSelect.addEventListener("change", () => populateBanks(custSelect.value));

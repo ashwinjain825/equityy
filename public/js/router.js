@@ -94,7 +94,9 @@ export function resolveGuardedRoute(requestedPath, { ready, user, profile }) {
 }
 
 export function updateBrowserUrl(targetPath, { replace = false } = {}) {
-  if (window.location.pathname === targetPath) return;
+  const search = window.location.search || "";
+  const nextUrl = `${targetPath}${search}`;
+  if (`${window.location.pathname}${search}` === nextUrl) return;
   const method = replace ? "replaceState" : "pushState";
-  window.history[method]({ path: targetPath }, "", targetPath);
+  window.history[method]({ path: targetPath }, "", nextUrl);
 }

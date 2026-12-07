@@ -6,7 +6,11 @@
 
 import { createIcon } from "/js/icons.js";
 import { recordAuditEvent } from "/js/services/audit-service.js";
-import { decryptSensitiveValue } from "/js/services/crypto-vault.js";
+import {
+  decryptSensitiveValue,
+  isVaultUnlocked,
+  subscribeVaultStatus
+} from "/js/services/crypto-vault.js";
 import {
   deleteCustomerSafely,
   getCustomerLinkedCounts,
@@ -45,6 +49,20 @@ import {
   isValidPan,
   setFieldCustomValidator
 } from "/js/validation.js";
+
+const revealedSecretCache = new Map();
+let revealedCustomerScope = null;
+
+subscribeVaultStatus((v) => {
+  if (!v.unlocked) {
+    revealedSecretCache.clear();
+  }
+});
+
+export function clearRevealedSecrets() {
+  revealedSecretCache.clear();
+  revealedCustomerScope = null;
+}
 
 function openCustomerModal(existing = null) {
   openModalDialog({
@@ -671,12 +689,18 @@ function renderCustomerDetail(container, customerId, state, navigate) {
   const avatarEl = el("div", { class: "avatar-lg", "aria-hidden": "true" });
   renderAvatar(avatarEl, customer.photoURL, customer.displayName);
 
+  if (revealedCustomerScope !== customer.id) {
+    revealedSecretCache.clear();
+    revealedCustomerScope = customer.id;
+  }
+
   const activeTabKey = container.dataset.customerTab || "overview";
   const tabContent = el("div", { class: "tab-panel-body" });
 
   function renderSensitiveFieldRow(label, maskedVal, encBlob, auditFieldLabel) {
-    const valSpan = el("code", {}, maskedVal || "Not provided");
-    let revealed = false;
+    const cacheKey = `${customer.id}:${auditFieldLabel}`;
+    const isRevealedInitially = isVaultUnlocked() && revealedSecretCache.has(cacheKey);
+    const valSpan = el("code", {}, isRevealedInitially ? revealedSecretCache.get(cacheKey) : maskedVal || "Not provided");
 
     const revealBtn = encBlob
       ? el(
@@ -685,19 +709,19 @@ function renderCustomerDetail(container, customerId, state, navigate) {
             type: "button",
             class: "btn btn-ghost btn-sm",
             onClick: async () => {
-              if (revealed) {
+              if (revealedSecretCache.has(cacheKey)) {
+                revealedSecretCache.delete(cacheKey);
                 valSpan.textContent = maskedVal || "Not provided";
                 revealBtn.replaceChildren(createIcon("eye", 14), "Reveal");
-                revealed = false;
                 return;
               }
               const unlocked = await ensureVaultUnlocked();
               if (!unlocked) return;
               try {
                 const plain = await decryptSensitiveValue(encBlob);
+                revealedSecretCache.set(cacheKey, plain);
                 valSpan.textContent = plain;
                 revealBtn.replaceChildren(createIcon("eye-off", 14), "Mask");
-                revealed = true;
                 await recordAuditEvent({
                   action: "SENSITIVE_ID_REVEALED",
                   entityType: "customer",
@@ -709,8 +733,8 @@ function renderCustomerDetail(container, customerId, state, navigate) {
               }
             }
           },
-          createIcon("eye", 14),
-          "Reveal"
+          createIcon(isRevealedInitially ? "eye-off" : "eye", 14),
+          isRevealedInitially ? "Mask" : "Reveal"
         )
       : null;
 
@@ -796,26 +820,28 @@ function renderCustomerDetail(container, customerId, state, navigate) {
                 key: "accountNumberMasked",
                 label: "Account No.",
                 render: (r) => {
-                  const codeEl = el("code", {}, r.accountNumberMasked);
-                  let revealed = false;
+                  const cacheKey = `bank:${r.id}`;
+                  const isRevealed = isVaultUnlocked() && revealedSecretCache.has(cacheKey);
+                  const codeEl = el("code", {}, isRevealed ? revealedSecretCache.get(cacheKey) : r.accountNumberMasked);
                   const btn = el(
                     "button",
                     {
                       type: "button",
                       class: "btn btn-ghost btn-sm",
                       onClick: async () => {
-                        if (revealed) {
+                        if (revealedSecretCache.has(cacheKey)) {
+                          revealedSecretCache.delete(cacheKey);
                           codeEl.textContent = r.accountNumberMasked;
                           btn.textContent = "Reveal";
-                          revealed = false;
                           return;
                         }
                         const ok = await ensureVaultUnlocked();
                         if (!ok) return;
                         try {
-                          codeEl.textContent = await decryptSensitiveValue(r.accountNumberEnc);
+                          const plain = await decryptSensitiveValue(r.accountNumberEnc);
+                          revealedSecretCache.set(cacheKey, plain);
+                          codeEl.textContent = plain;
                           btn.textContent = "Hide";
-                          revealed = true;
                           await recordAuditEvent({
                             action: "BANK_ACCOUNT_REVEALED",
                             entityType: "bankAccount",
@@ -827,7 +853,7 @@ function renderCustomerDetail(container, customerId, state, navigate) {
                         }
                       }
                     },
-                    "Reveal"
+                    isRevealed ? "Hide" : "Reveal"
                   );
                   return el("span", { class: "detail-mono-group" }, codeEl, btn);
                 }

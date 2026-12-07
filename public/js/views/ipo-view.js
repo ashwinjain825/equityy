@@ -161,18 +161,16 @@ function openIpoApplicationModal(state, existing = null) {
 
       function populateCustomerAccounts(cid) {
         const custBanks = state.bankAccounts.filter((b) => b.customerId === cid && (b.status !== "archived" || b.id === existing?.bankAccountId));
-        bankSelect.replaceChildren(
-          custBanks.length
-            ? custBanks.map((b) => el("option", { value: b.id, selected: b.id === existing?.bankAccountId }, `${b.bankName} (${b.accountNumberMasked})`))
-            : [el("option", { value: "" }, "No bank accounts for customer")]
-        );
+        const bankOpts = custBanks.length
+          ? custBanks.map((b) => el("option", { value: b.id, selected: b.id === existing?.bankAccountId }, `${b.bankName} (${b.accountNumberMasked})`))
+          : [el("option", { value: "" }, "No bank accounts for customer")];
+        bankSelect.replaceChildren(...bankOpts);
 
         const custTradings = state.tradingAccounts.filter((t) => t.customerId === cid && (t.status !== "archived" || t.id === existing?.tradingAccountId));
-        tradingSelect.replaceChildren(
-          custTradings.length
-            ? custTradings.map((t) => el("option", { value: t.id, selected: t.id === existing?.tradingAccountId }, `${t.brokerName} (${t.tradingCode})`))
-            : [el("option", { value: "" }, "No trading accounts for customer")]
-        );
+        const tradingOpts = custTradings.length
+          ? custTradings.map((t) => el("option", { value: t.id, selected: t.id === existing?.tradingAccountId }, `${t.brokerName} (${t.tradingCode})`))
+          : [el("option", { value: "" }, "No trading accounts for customer")];
+        tradingSelect.replaceChildren(...tradingOpts);
       }
 
       function recalcFromIpoAndLots() {
@@ -304,11 +302,10 @@ function openIpoTransactionModal(state) {
 
       function populateTrading(cid) {
         const list = state.tradingAccounts.filter((t) => t.customerId === cid && t.status !== "archived");
-        tradingSelect.replaceChildren(
-          list.length
-            ? list.map((t) => el("option", { value: t.id }, `${t.brokerName} (${t.tradingCode}) · ${formatInr(t.currentBalance)}`))
-            : [el("option", { value: "" }, "No trading accounts for customer")]
-        );
+        const opts = list.length
+          ? list.map((t) => el("option", { value: t.id }, `${t.brokerName} (${t.tradingCode}) · ${formatInr(t.currentBalance)}`))
+          : [el("option", { value: "" }, "No trading accounts for customer")];
+        tradingSelect.replaceChildren(...opts);
       }
 
       function recalcAmounts(fromQtyOrPrice = false) {
@@ -427,11 +424,10 @@ function openIpoRefundModal(state, existing = null) {
         const app = state.ipoApplications.find((a) => a.id === appSelect.value);
         const list = app ? state.bankAccounts.filter((b) => b.customerId === app.customerId) : state.bankAccounts;
         const preferred = existing?.bankAccountId || app?.bankAccountId || "";
-        bankSelect.replaceChildren(
-          list.length
-            ? list.map((b) => el("option", { value: b.id, selected: b.id === preferred }, `${b.bankName} (${b.accountNumberMasked})`))
-            : [el("option", { value: "" }, "No bank accounts")]
-        );
+        const opts = list.length
+          ? list.map((b) => el("option", { value: b.id, selected: b.id === preferred }, `${b.bankName} (${b.accountNumberMasked})`))
+          : [el("option", { value: "" }, "No bank accounts")];
+        bankSelect.replaceChildren(...opts);
       }
       syncBankFromApp();
       appSelect.addEventListener("change", syncBankFromApp);
