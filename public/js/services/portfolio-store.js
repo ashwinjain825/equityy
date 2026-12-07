@@ -892,7 +892,13 @@ export function calculateIpoPositionMetrics(transactions) {
   // Compute weighted average cost basis for realized P&L on sold shares
   const sorted = [...transactions]
     .filter((t) => t.settlementStatus !== "Cancelled")
-    .sort((a, b) => String(a.transactionDate).localeCompare(String(b.transactionDate)));
+    .sort((a, b) => {
+      const dateCmp = String(a.transactionDate || "").localeCompare(String(b.transactionDate || ""));
+      if (dateCmp !== 0) return dateCmp;
+      const aRank = a.transactionType === "Buy" ? 0 : 1;
+      const bRank = b.transactionType === "Buy" ? 0 : 1;
+      return aRank - bRank;
+    });
 
   let openQty = 0;
   let openCost = 0;
@@ -935,6 +941,37 @@ export function calculateIpoPositionMetrics(transactions) {
     totalOtherCharges: roundCurrency(totalOtherCharges),
     realizedPnl: roundCurrency(realizedPnl)
   };
+}
+
+export function computeApplicationPendingRefund(app, ipoRefunds = []) {
+  if (!["Refund Pending", "Not Allotted", "Partially Allotted"].includes(app.applicationStatus)) {
+    return 0;
+  }
+  const recordedRefunds = ipoRefunds
+    .filter((r) => r.applicationId === app.id && r.refundStatus !== "Failed")
+    .reduce((sum, r) => sum + Number(r.refundAmount || 0), 0);
+  const effectiveRefunded = Math.max(Number(app.refundAmount || 0), recordedRefunds);
+  return roundCurrency(
+    Math.max(0, Number(app.appliedAmount || 0) - Number(app.allottedAmount || 0) - effectiveRefunded)
+  );
+}
+
+export function computeTotalIpoInvestment(ipoApps = []) {
+  const activeStatuses = new Set(["Applied", "Mandate Pending", "Mandate Approved"]);
+  return roundCurrency(
+    ipoApps.reduce((sum, a) => {
+      if (a.applicationStatus === "Cancelled" || a.applicationStatus === "Not Allotted") {
+        return sum;
+      }
+      if (Number(a.allottedAmount || 0) > 0) {
+        return sum + Number(a.allottedAmount);
+      }
+      if (a.allotmentStatus === "Allotted" || a.allotmentStatus === "Partially Allotted" || activeStatuses.has(a.applicationStatus)) {
+        return sum + Number(a.appliedAmount || 0);
+      }
+      return sum;
+    }, 0)
+  );
 }
 
 export async function saveIpoRefund(input, existing = null) {

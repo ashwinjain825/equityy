@@ -6,6 +6,7 @@
 import { createIcon } from "/js/icons.js";
 import {
   calculateIpoPositionMetrics,
+  computeApplicationPendingRefund,
   computeSuggestedBrokerage,
   saveIpoApplication,
   saveIpoMaster,
@@ -500,9 +501,10 @@ export function renderIpoView(container, state) {
 
   const totalApplied = state.ipoApplications.reduce((s, a) => s + Number(a.appliedAmount || 0), 0);
   const totalRealizedPnl = positionSummaries.reduce((s, p) => s + p.realizedPnl, 0);
-  const pendingRefundTotal = state.ipoApplications
-    .filter((a) => ["Refund Pending", "Not Allotted", "Partially Allotted"].includes(a.applicationStatus))
-    .reduce((s, a) => s + Math.max(0, Number(a.appliedAmount || 0) - Number(a.allottedAmount || 0) - Number(a.refundAmount || 0)), 0);
+  const pendingRefundTotal = state.ipoApplications.reduce(
+    (s, a) => s + computeApplicationPendingRefund(a, state.ipoRefunds),
+    0
+  );
 
   function renderTab(tab) {
     container.dataset.ipoTab = tab;

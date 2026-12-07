@@ -5,6 +5,10 @@
 
 import { ROUTES } from "/js/router.js";
 import {
+  computeApplicationPendingRefund,
+  computeTotalIpoInvestment
+} from "/js/services/portfolio-store.js";
+import {
   createDataTable,
   createPageHeader,
   createStatCard,
@@ -58,16 +62,7 @@ export function renderFinancialDashboard(container, state, user, profile, naviga
   );
 
   const activeIpoApps = ipoApps.filter((a) => ACTIVE_APP_STATUSES.has(a.applicationStatus));
-  const totalIpoInvestment = ipoApps.reduce(
-    (sum, a) =>
-      sum +
-      (Number(a.allottedAmount || 0) > 0
-        ? Number(a.allottedAmount)
-        : ACTIVE_APP_STATUSES.has(a.applicationStatus)
-          ? Number(a.appliedAmount || 0)
-          : 0),
-    0
-  );
+  const totalIpoInvestment = computeTotalIpoInvestment(ipoApps);
 
   const tradingAccounts = state.tradingAccounts.filter(
     (t) =>
@@ -91,12 +86,11 @@ export function renderFinancialDashboard(container, state, user, profile, naviga
   );
   const totalMfInvestment = activeMfs.reduce((s, m) => s + Number(m.investedAmount || 0), 0);
 
-  const pendingRefundApps = ipoApps.filter((a) =>
-    ["Refund Pending", "Not Allotted", "Partially Allotted"].includes(a.applicationStatus)
+  const pendingRefundApps = ipoApps.filter(
+    (a) => computeApplicationPendingRefund(a, state.ipoRefunds) > 0
   );
   const pendingRefundAmount = pendingRefundApps.reduce(
-    (s, a) =>
-      s + Math.max(0, Number(a.appliedAmount || 0) - Number(a.allottedAmount || 0) - Number(a.refundAmount || 0)),
+    (s, a) => s + computeApplicationPendingRefund(a, state.ipoRefunds),
     0
   );
 
@@ -416,7 +410,7 @@ export function renderFinancialDashboard(container, state, user, profile, naviga
               label: "Est. Pending",
               type: "number",
               align: "right",
-              render: (r) => formatInr(Math.max(0, Number(r.appliedAmount || 0) - Number(r.allottedAmount || 0) - Number(r.refundAmount || 0)))
+              render: (r) => formatInr(computeApplicationPendingRefund(r, state.ipoRefunds))
             }
           ]
         })
