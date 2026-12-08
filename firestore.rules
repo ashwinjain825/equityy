@@ -86,7 +86,7 @@ service cloud.firestore {
     //
     // Subcollection: users/{userId}/cards
     // Document ID: {cardId}
-    // Access: Owner-only CRUD. PCI-safe metadata only (lastFourDigits ^\d{4}$, expiryMonth 1..12, expiryYear 2020..2099).
+    // Access: Owner-only CRUD. PCI-safe metadata only (lastFourDigits ^\d{4}$, expiryMonth 1..12, expiryYear 2000..2099).
     //
     // Subcollection: users/{userId}/ipos
     // Document ID: {ipoId}
@@ -474,7 +474,7 @@ service cloud.firestore {
         data.ifscCode.size() == 11 &&
         data.ifscCode.matches("^[A-Z]{4}0[A-Z0-9]{6}$") &&
         isBoundedString(data.bankCustomerId, 40) &&
-        isStringInRange(data.linkedMobile, 5, 20) &&
+        isBoundedString(data.linkedMobile, 20) &&
         isBoundedString(data.branchName, 100) &&
         data.accountType in ['Savings', 'Current', 'NRE', 'NRO', 'Other'] &&
         data.status in ['active', 'archived'] &&
@@ -515,7 +515,7 @@ service cloud.firestore {
         isStringInRange(data.tradingCode, 1, 40) &&
         isStringInRange(data.dematNumber, 1, 30) &&
         data.depository in ['NSDL', 'CDSL'] &&
-        isStringInRange(data.linkedMobile, 5, 20) &&
+        isBoundedString(data.linkedMobile, 20) &&
         isValidOptionalEmail(data.linkedEmail) &&
         isStringInRange(data.accountHolderName, 1, 100) &&
         data.openingBalance is number &&
@@ -566,7 +566,7 @@ service cloud.firestore {
         data.expiryMonth >= 1 &&
         data.expiryMonth <= 12 &&
         data.expiryYear is int &&
-        data.expiryYear >= 2020 &&
+        data.expiryYear >= 2000 &&
         data.expiryYear <= 2099 &&
         data.cardNetwork in ['Visa', 'Mastercard', 'RuPay', 'Amex', 'Diners', 'Other'] &&
         data.cardType in ['Debit', 'Credit'] &&

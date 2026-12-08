@@ -572,7 +572,7 @@ function openCardModal(customerId, customers, existing = null) {
         type: "number",
         value: existing?.expiryYear || "",
         required: true,
-        attrs: { min: "2020", max: "2099", step: "1", placeholder: "2029" }
+        attrs: { min: "2000", max: "2099", step: "1", placeholder: "2029" }
       });
       const netF = createField({
         id: "crd-network",

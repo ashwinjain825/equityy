@@ -13,7 +13,14 @@ import {
   parseCsvWorkbookText,
   parseWorkbookFile
 } from "/js/services/excel-service.js";
-import { saveCustomer, saveIpoMaster } from "/js/services/portfolio-store.js";
+import { maskBankAccount } from "/js/services/crypto-vault.js";
+import {
+  saveBankAccount,
+  saveCardMetadata,
+  saveCustomer,
+  saveIpoMaster,
+  saveTradingAccount
+} from "/js/services/portfolio-store.js";
 import {
   createDataTable,
   createPageHeader,
@@ -27,10 +34,14 @@ import {
   calculateAgeFromDob,
   isValidAadhaar,
   isValidEmailStrict,
+  isValidIfsc,
+  isValidLastFourDigits,
   isValidMobile,
   isValidPan,
   normalizeAadhaar,
-  normalizePan
+  normalizeIfsc,
+  normalizePan,
+  roundCurrency
 } from "/js/validation.js";
 
 const IMPORT_SCHEMAS = {
@@ -49,6 +60,52 @@ const IMPORT_SCHEMAS = {
       { key: "notes", label: "Notes", required: false }
     ]
   },
+  bankAccounts: {
+    label: "Bank Accounts (bank.csv)",
+    fields: [
+      { key: "customerRef", label: "Original Customer ID / CUST Code", required: true },
+      { key: "bankName", label: "Bank Name", required: true },
+      { key: "accountNumber", label: "Account Number", required: true },
+      { key: "ifscCode", label: "IFSC Code", required: true },
+      { key: "branchName", label: "Branch Name", required: false },
+      { key: "bankCustomerId", label: "Bank Customer ID / CIF", required: false },
+      { key: "linkedMobile", label: "Linked Mobile Number", required: false },
+      { key: "accountHolderName", label: "Account Holder Name (defaults to Customer)", required: false },
+      { key: "accountType", label: "Account Type (Savings/Current/NRE/NRO)", required: false },
+      { key: "notes", label: "Notes", required: false }
+    ]
+  },
+  tradingAccounts: {
+    label: "Trading / Demat Accounts (demate.csv)",
+    fields: [
+      { key: "customerRef", label: "Original Customer ID / CUST Code", required: true },
+      { key: "brokerName", label: "Broker / DP Name", required: true },
+      { key: "tradingCode", label: "Trading Code / Client ID", required: false },
+      { key: "dematNumber", label: "Demat / BO ID", required: true },
+      { key: "depository", label: "Depository (CDSL / NSDL)", required: false },
+      { key: "accountHolderName", label: "Account Holder Name (defaults to Customer)", required: false },
+      { key: "linkedMobile", label: "Linked Mobile (defaults to Customer)", required: false },
+      { key: "linkedEmail", label: "Linked Email (defaults to Customer)", required: false },
+      { key: "openingBalance", label: "Opening Balance (INR)", required: false },
+      { key: "notes", label: "Notes", required: false }
+    ]
+  },
+  cards: {
+    label: "Cards Metadata (card.csv)",
+    fields: [
+      { key: "customerRef", label: "Original Customer ID / CUST Code", required: true },
+      { key: "issuerBank", label: "Issuer Bank", required: true },
+      { key: "cardNumberOrLast4", label: "Card Number or Last 4 Digits", required: true },
+      { key: "expiryCombined", label: "Expiry (MM/YY or MM/YYYY)", required: false },
+      { key: "expiryMonth", label: "Expiry Month (1–12)", required: false },
+      { key: "expiryYear", label: "Expiry Year (YYYY)", required: false },
+      { key: "cardName", label: "Card Name / Label", required: false },
+      { key: "cardholderName", label: "Cardholder Name (defaults to Customer)", required: false },
+      { key: "cardNetwork", label: "Card Network (Visa/Mastercard/RuPay/Amex/Diners)", required: false },
+      { key: "cardType", label: "Card Type (Debit/Credit)", required: false },
+      { key: "notes", label: "Notes", required: false }
+    ]
+  },
   ipos: {
     label: "IPO Master",
     fields: [
@@ -64,6 +121,347 @@ const IMPORT_SCHEMAS = {
     ]
   }
 };
+
+function cleanOptionalText(val) {
+  const s = String(val ?? "").trim();
+  if (!s || ["-", "--", "0", "00", "undefined", "null", "na", "n/a"].includes(s.toLowerCase())) {
+    return "";
+  }
+  return s;
+}
+
+function resolveCustomerByRef(refValue, customers) {
+  const raw = String(refValue ?? "").trim();
+  if (!raw) return null;
+
+  if (/^\d+$/.test(raw)) {
+    const num = Number(raw);
+    const padded = `CUST-${String(num).padStart(4, "0")}`;
+    return (
+      customers.find(
+        (c) => String(c.customerCode || "").toUpperCase() === padded || Number(c.sortOrder) === num
+      ) || null
+    );
+  }
+
+  const custMatch = /^CUST-?(\d+)$/i.exec(raw);
+  if (custMatch) {
+    const num = Number(custMatch[1]);
+    const padded = `CUST-${String(num).padStart(4, "0")}`;
+    return (
+      customers.find(
+        (c) => String(c.customerCode || "").toUpperCase() === padded || Number(c.sortOrder) === num
+      ) || null
+    );
+  }
+
+  const lower = raw.toLowerCase();
+  const upper = raw.toUpperCase();
+  return (
+    customers.find(
+      (c) =>
+        c.id === raw ||
+        String(c.customerCode || "").toUpperCase() === upper ||
+        String(c.fullName || "").trim().toLowerCase() === lower ||
+        String(c.displayName || "").trim().toLowerCase() === lower
+    ) || null
+  );
+}
+
+function parseCardExpiry(mapped) {
+  let month = Number(String(mapped.expiryMonth || "").trim());
+  let year = Number(String(mapped.expiryYear || "").trim());
+  const combined = String(mapped.expiryCombined || "").trim();
+
+  if ((!month || !year) && combined) {
+    const mY = /^(\d{1,2})\s*[\/\-]\s*(\d{2,4})$/.exec(combined);
+    const yM = /^(\d{4})\s*[\/\-]\s*(\d{1,2})$/.exec(combined);
+    if (mY) {
+      month = Number(mY[1]);
+      year = Number(mY[2].length === 2 ? `20${mY[2]}` : mY[2]);
+    } else if (yM) {
+      year = Number(yM[1]);
+      month = Number(yM[2]);
+    }
+  } else if (year > 0 && year < 100) {
+    year += 2000;
+  }
+
+  if (!Number.isInteger(month) || month < 1 || month > 12) return null;
+  if (!Number.isInteger(year) || year < 2000 || year > 2099) return null;
+  return { expiryMonth: month, expiryYear: year };
+}
+
+function inferCardNetwork(networkText, digits) {
+  const lower = String(networkText || "").toLowerCase();
+  if (lower.includes("visa")) return "Visa";
+  if (lower.includes("master")) return "Mastercard";
+  if (lower.includes("rupay")) return "RuPay";
+  if (lower.includes("amex") || lower.includes("american")) return "Amex";
+  if (lower.includes("diner")) return "Diners";
+  if (digits.length >= 12) {
+    if (digits.startsWith("4")) return "Visa";
+    if (/^(5[1-5]|222[1-9]|22[3-9]|2[3-6]|27[01]|2720)/.test(digits)) return "Mastercard";
+    if (/^(60|65|81|82|508)/.test(digits)) return "RuPay";
+    if (/^(34|37)/.test(digits)) return "Amex";
+    if (/^(30|36|38)/.test(digits)) return "Diners";
+  }
+  return "Other";
+}
+
+function validateImportRow(targetEntity, mapped, rowNumber, state, seenKeys) {
+  if (targetEntity === "customers") {
+    if (!mapped.fullName) return { status: "Error", message: "Missing required Full Name." };
+
+    let formattedCode = "";
+    let sortOrder = rowNumber - 2;
+    if (mapped.customerCode !== "") {
+      if (/^\d+$/.test(mapped.customerCode)) {
+        const num = Number(mapped.customerCode);
+        sortOrder = num;
+        formattedCode = `CUST-${String(num).padStart(4, "0")}`;
+      } else {
+        formattedCode = mapped.customerCode.toUpperCase().slice(0, 30);
+      }
+    }
+
+    let cleanDob = mapped.dateOfBirth;
+    if (!cleanDob || cleanDob === "0000-00-00") {
+      cleanDob = "";
+    } else if (calculateAgeFromDob(cleanDob) === null) {
+      return { status: "Error", message: `Invalid DOB "${mapped.dateOfBirth}". Use YYYY-MM-DD.` };
+    }
+
+    const rawAadhaar = mapped.aadhaar === "0" ? "" : normalizeAadhaar(mapped.aadhaar);
+    const rawPan = mapped.pan === "0" ? "" : normalizePan(mapped.pan);
+    if (rawPan && !isValidPan(rawPan)) {
+      return { status: "Error", message: `Invalid PAN format "${mapped.pan}".` };
+    }
+    if (rawAadhaar && !isValidAadhaar(rawAadhaar)) {
+      return { status: "Error", message: "Aadhaar must be 12 digits." };
+    }
+
+    const cleanEmail = isValidEmailStrict(mapped.email) ? mapped.email.toLowerCase() : "";
+    const mobCandidate = cleanOptionalText(mapped.mobile);
+    const cleanMobile = mobCandidate && isValidMobile(mobCandidate) ? mobCandidate : "";
+    const normMobile = cleanMobile.replace(/\s+/g, "");
+
+    const isDup =
+      (formattedCode && seenKeys.has(formattedCode)) ||
+      state.customers.some(
+        (c) =>
+          (formattedCode && String(c.customerCode || "").toUpperCase() === formattedCode) ||
+          (normMobile &&
+            String(c.mobile || "").replace(/\s+/g, "") === normMobile &&
+            String(c.fullName || "").toLowerCase() === mapped.fullName.toLowerCase())
+      );
+    if (isDup) {
+      return { status: "Duplicate", message: `Duplicate customer "${mapped.fullName}" (${formattedCode || cleanMobile}) skipped.` };
+    }
+    if (formattedCode) seenKeys.add(formattedCode);
+
+    return {
+      status: "Valid",
+      payload: {
+        customerCode: formattedCode,
+        sortOrder,
+        fullName: mapped.fullName,
+        displayName: (mapped.displayName || mapped.fullName).slice(0, 50),
+        dateOfBirth: cleanDob,
+        mobile: cleanMobile,
+        email: cleanEmail,
+        pan: rawPan,
+        aadhaar: rawAadhaar,
+        address: mapped.address,
+        notes: mapped.notes
+      }
+    };
+  }
+
+  if (targetEntity === "bankAccounts") {
+    const customer = resolveCustomerByRef(mapped.customerRef, state.customers);
+    if (!customer) {
+      return { status: "Error", message: `No matching customer found for ID "${mapped.customerRef || "(empty)"}". Import Customers first.` };
+    }
+    const bankName = String(mapped.bankName || "").trim();
+    if (!bankName) return { status: "Error", message: "Missing Bank Name." };
+
+    const rawAcct = String(mapped.accountNumber || "").trim().replace(/\s+/g, "");
+    if (rawAcct.length < 6 || rawAcct.length > 26) {
+      return { status: "Error", message: `Invalid account number length for "${bankName}" (need 6–26 chars).` };
+    }
+
+    const ifscCode = normalizeIfsc(mapped.ifscCode);
+    if (!isValidIfsc(ifscCode)) {
+      return { status: "Error", message: `Invalid IFSC "${mapped.ifscCode || ""}" (expected 11 chars, e.g. PUNB0606700).` };
+    }
+
+    const maskedAcct = maskBankAccount(rawAcct);
+    const dedupKey = `${customer.id}|${ifscCode}|${maskedAcct}`;
+    const isDup =
+      seenKeys.has(dedupKey) ||
+      state.bankAccounts.some(
+        (b) => b.customerId === customer.id && b.ifscCode === ifscCode && b.accountNumberMasked === maskedAcct
+      );
+    if (isDup) {
+      return { status: "Duplicate", message: `Duplicate bank account ${bankName} (${maskedAcct}) for ${customer.customerCode} skipped.` };
+    }
+    seenKeys.add(dedupKey);
+
+    const mob = cleanOptionalText(mapped.linkedMobile) || cleanOptionalText(customer.mobile);
+    const typeNorm = ["Savings", "Current", "NRE", "NRO", "Other"].find(
+      (t) => t.toLowerCase() === String(mapped.accountType || "").trim().toLowerCase()
+    );
+
+    return {
+      status: "Valid",
+      payload: {
+        customerId: customer.id,
+        bankName: bankName.slice(0, 100),
+        accountHolderName: (cleanOptionalText(mapped.accountHolderName) || customer.fullName || customer.displayName).slice(0, 100),
+        accountNumber: rawAcct,
+        ifscCode,
+        branchName: cleanOptionalText(mapped.branchName).slice(0, 100),
+        bankCustomerId: cleanOptionalText(mapped.bankCustomerId).slice(0, 40),
+        linkedMobile: mob.slice(0, 20),
+        accountType: typeNorm || "Savings",
+        notes: cleanOptionalText(mapped.notes).slice(0, 500)
+      }
+    };
+  }
+
+  if (targetEntity === "tradingAccounts") {
+    const customer = resolveCustomerByRef(mapped.customerRef, state.customers);
+    if (!customer) {
+      return { status: "Error", message: `No matching customer found for ID "${mapped.customerRef || "(empty)"}".` };
+    }
+    const brokerName = cleanOptionalText(mapped.brokerName);
+    if (!brokerName) return { status: "Error", message: "Missing Broker / DP Name." };
+
+    const dematNumber = cleanOptionalText(mapped.dematNumber) || cleanOptionalText(mapped.tradingCode);
+    const tradingCode = (cleanOptionalText(mapped.tradingCode) || dematNumber).toUpperCase();
+    if (!dematNumber || !tradingCode) {
+      return { status: "Error", message: `Missing Demat / Trading ID for ${brokerName}.` };
+    }
+
+    const dedupKey = `${customer.id}|${tradingCode}|${dematNumber.toUpperCase()}`;
+    const isDup =
+      seenKeys.has(dedupKey) ||
+      state.tradingAccounts.some(
+        (t) =>
+          t.customerId === customer.id &&
+          String(t.tradingCode || "").toUpperCase() === tradingCode &&
+          String(t.dematNumber || "").toUpperCase() === dematNumber.toUpperCase()
+      );
+    if (isDup) {
+      return { status: "Duplicate", message: `Duplicate demat account ${brokerName} (${dematNumber}) for ${customer.customerCode} skipped.` };
+    }
+    seenKeys.add(dedupKey);
+
+    const depUpper = String(mapped.depository || "").trim().toUpperCase();
+    const depository = depUpper === "NSDL" || dematNumber.toUpperCase().startsWith("IN") ? "NSDL" : "CDSL";
+    const mob = cleanOptionalText(mapped.linkedMobile) || cleanOptionalText(customer.mobile);
+    const rawEmail = cleanOptionalText(mapped.linkedEmail) || cleanOptionalText(customer.email);
+    const linkedEmail = isValidEmailStrict(rawEmail) ? rawEmail.toLowerCase() : "";
+    const openingBalance = roundCurrency(String(mapped.openingBalance || "0").replace(/[₹,\s]/g, ""));
+    if (openingBalance < 0) return { status: "Error", message: "Opening balance cannot be negative." };
+
+    return {
+      status: "Valid",
+      payload: {
+        customerId: customer.id,
+        brokerName: brokerName.slice(0, 80),
+        tradingCode: tradingCode.slice(0, 40),
+        dematNumber: dematNumber.slice(0, 30),
+        depository,
+        accountHolderName: (cleanOptionalText(mapped.accountHolderName) || customer.fullName || customer.displayName).slice(0, 100),
+        linkedMobile: mob.slice(0, 20),
+        linkedEmail,
+        openingBalance,
+        notes: cleanOptionalText(mapped.notes).slice(0, 500)
+      }
+    };
+  }
+
+  if (targetEntity === "cards") {
+    const customer = resolveCustomerByRef(mapped.customerRef, state.customers);
+    if (!customer) {
+      return { status: "Error", message: `No matching customer found for ID "${mapped.customerRef || "(empty)"}".` };
+    }
+    const issuerBank = cleanOptionalText(mapped.issuerBank);
+    if (!issuerBank) return { status: "Error", message: "Missing Issuer Bank." };
+
+    const rawDigits = String(mapped.cardNumberOrLast4 || "").replace(/\D/g, "");
+    const lastFourDigits = rawDigits.length >= 4 ? rawDigits.slice(-4) : "";
+    if (!isValidLastFourDigits(lastFourDigits)) {
+      return { status: "Error", message: `Invalid card number / last 4 digits for "${issuerBank}".` };
+    }
+
+    const expiry = parseCardExpiry(mapped);
+    if (!expiry) {
+      return { status: "Error", message: `Invalid or missing card expiry for ${issuerBank} (•••• ${lastFourDigits}). Expected MM/YY or Month + Year (2000–2099).` };
+    }
+
+    const cardType = String(mapped.cardType || "").toLowerCase().includes("credit") ? "Credit" : "Debit";
+    const cardNetwork = inferCardNetwork(mapped.cardNetwork, rawDigits);
+    const cardName = (cleanOptionalText(mapped.cardName) || `${issuerBank} ${cardType}`).slice(0, 80);
+
+    const dedupKey = `${customer.id}|${lastFourDigits}|${expiry.expiryMonth}|${expiry.expiryYear}|${cardType}`;
+    const isDup =
+      seenKeys.has(dedupKey) ||
+      state.cards.some(
+        (c) =>
+          c.customerId === customer.id &&
+          c.lastFourDigits === lastFourDigits &&
+          Number(c.expiryMonth) === expiry.expiryMonth &&
+          Number(c.expiryYear) === expiry.expiryYear
+      );
+    if (isDup) {
+      return { status: "Duplicate", message: `Duplicate card •••• ${lastFourDigits} (${issuerBank}) for ${customer.customerCode} skipped.` };
+    }
+    seenKeys.add(dedupKey);
+
+    return {
+      status: "Valid",
+      payload: {
+        customerId: customer.id,
+        issuerBank: issuerBank.slice(0, 80),
+        cardName,
+        cardholderName: (cleanOptionalText(mapped.cardholderName) || customer.fullName || customer.displayName).slice(0, 100),
+        lastFourDigits,
+        expiryMonth: expiry.expiryMonth,
+        expiryYear: expiry.expiryYear,
+        cardNetwork,
+        cardType,
+        notes: cleanOptionalText(mapped.notes).slice(0, 400)
+      }
+    };
+  }
+
+  // IPO Master
+  if (!mapped.companyName || !mapped.ipoName || !mapped.openDate || !mapped.closeDate) {
+    return { status: "Error", message: "Missing required Company, IPO Name, or dates." };
+  }
+  const lot = Number(mapped.lotSize);
+  const pmin = Number(mapped.priceBandMin || 0);
+  const pmax = Number(mapped.priceBandMax || 0);
+  if (!Number.isInteger(lot) || lot <= 0 || pmax < pmin) {
+    return { status: "Error", message: "Invalid Lot Size or Price Band." };
+  }
+  const ipoKey = mapped.ipoName.toLowerCase();
+  const isDup =
+    seenKeys.has(ipoKey) ||
+    state.ipos.some((i) => String(i.ipoName || "").toLowerCase() === ipoKey);
+  if (isDup) {
+    return { status: "Duplicate", message: `Duplicate IPO "${mapped.ipoName}" skipped.` };
+  }
+  seenKeys.add(ipoKey);
+
+  return {
+    status: "Valid",
+    payload: { ...mapped, lotSize: lot, priceBandMin: pmin, priceBandMax: pmax }
+  };
+}
 
 export function renderReportsView(container, state) {
   let reportFrom = container.dataset.repFrom || "";
@@ -153,10 +551,31 @@ export function renderReportsView(container, state) {
     const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
     const safeHeaders = headers.filter((h) => !/(password|pass|pin|cvv|cvc|otp|tpin)/i.test(h));
     const aliases = {
-      customerCode: ["id", "customerid", "customercode", "custid"],
+      customerCode: ["id", "customerid", "customercode", "custcode"],
+      customerRef: ["id", "customercode", "customerid", "custcode", "customerref", "custno"],
       fullName: ["name", "fullname", "customername"],
       dateOfBirth: ["dob", "dateofbirth", "birthdate"],
-      mobile: ["mobile", "emailmob", "phone", "mob"]
+      mobile: ["mobile", "emailmob", "phone", "mob"],
+      bankName: ["bank", "bankname"],
+      branchName: ["branch", "branchname"],
+      bankCustomerId: ["custid", "cif", "bankcustomerid", "bankcustid"],
+      accountNumber: ["accountnumber", "acctno", "accountno", "accno"],
+      ifscCode: ["ifsc", "ifsccode"],
+      linkedMobile: ["bankmob", "dematmob", "mobile", "mob", "phone"],
+      linkedEmail: ["email", "emailid", "dematemail"],
+      accountHolderName: ["accountholder", "holdername", "holder"],
+      brokerName: ["broker", "brokername", "dpname", "dp", "platform"],
+      tradingCode: ["tradingcode", "clientid", "ucc", "userid", "tradingid"],
+      dematNumber: ["dematnumber", "dematno", "demat", "boid", "benid", "dpid"],
+      issuerBank: ["bank", "issuerbank", "bankname", "issuer"],
+      cardNumberOrLast4: ["last4", "lastfour", "lastfourdigits", "cardnumber", "cardno", "number"],
+      expiryCombined: ["expiry", "exp", "expdate", "expirydate", "validthru"],
+      expiryMonth: ["expirymonth", "expmonth", "month", "mm"],
+      expiryYear: ["expiryyear", "expyear", "year", "yy", "yyyy"],
+      cardName: ["cardname", "cardlabel", "variant", "label"],
+      cardholderName: ["cardholder", "holdername", "holder"],
+      cardNetwork: ["network", "cardnetwork", "scheme"],
+      cardType: ["cardtype", "type"]
     };
     const candidates = [norm(targetKey), ...(aliases[targetKey] || [])];
     for (const c of candidates) {
@@ -323,6 +742,7 @@ export function renderReportsView(container, state) {
         onClick: () => {
           const validRows = [];
           const issues = [];
+          const seenKeys = new Set();
 
           parsedWorkbook.records.forEach((raw, index) => {
             const mapped = {};
@@ -330,108 +750,11 @@ export function renderReportsView(container, state) {
               const col = columnMapping[f.key];
               mapped[f.key] = col ? String(raw[col] ?? "").trim() : "";
             }
-
-            if (targetEntity === "customers") {
-              if (!mapped.fullName) {
-                issues.push({ row: index + 2, status: "Error", message: "Missing required Full Name." });
-                return;
-              }
-
-              // Normalize numeric IDs (e.g. "0" -> "CUST-0000") and preserve workbook order
-              let formattedCode = "";
-              let sortOrder = index;
-              if (mapped.customerCode !== "") {
-                if (/^\d+$/.test(mapped.customerCode)) {
-                  const num = Number(mapped.customerCode);
-                  sortOrder = num;
-                  formattedCode = `CUST-${String(num).padStart(4, "0")}`;
-                } else {
-                  formattedCode = mapped.customerCode.toUpperCase().slice(0, 30);
-                }
-              }
-
-              // Clean placeholder DOBs ("0000-00-00")
-              let cleanDob = mapped.dateOfBirth;
-              if (!cleanDob || cleanDob === "0000-00-00") {
-                cleanDob = "";
-              } else if (calculateAgeFromDob(cleanDob) === null) {
-                issues.push({ row: index + 2, status: "Error", message: `Invalid DOB "${mapped.dateOfBirth}". Use YYYY-MM-DD.` });
-                return;
-              }
-
-              // Clean placeholder Aadhaar ("0") and PAN
-              const rawAadhaar = mapped.aadhaar === "0" ? "" : normalizeAadhaar(mapped.aadhaar);
-              const rawPan = mapped.pan === "0" ? "" : normalizePan(mapped.pan);
-              if (rawPan && !isValidPan(rawPan)) {
-                issues.push({ row: index + 2, status: "Error", message: `Invalid PAN format "${mapped.pan}".` });
-                return;
-              }
-              if (rawAadhaar && !isValidAadhaar(rawAadhaar)) {
-                issues.push({ row: index + 2, status: "Error", message: "Aadhaar must be 12 digits." });
-                return;
-              }
-
-              // Clean placeholder emails ("undefined", "00", non-email text) and mobiles ("00")
-              const cleanEmail = isValidEmailStrict(mapped.email) ? mapped.email.toLowerCase() : "";
-              const cleanMobile =
-                mapped.mobile && mapped.mobile !== "0" && mapped.mobile !== "00" && isValidMobile(mapped.mobile)
-                  ? mapped.mobile
-                  : "";
-
-              const normMobile = cleanMobile.replace(/\s+/g, "");
-              const isDup = state.customers.some(
-                (c) =>
-                  (formattedCode && String(c.customerCode || "").toUpperCase() === formattedCode) ||
-                  (normMobile &&
-                    String(c.mobile || "").replace(/\s+/g, "") === normMobile &&
-                    String(c.fullName || "").toLowerCase() === mapped.fullName.toLowerCase())
-              );
-              if (isDup) {
-                issues.push({ row: index + 2, status: "Duplicate", message: `Duplicate customer "${mapped.fullName}" (${formattedCode || cleanMobile}) skipped.` });
-                return;
-              }
-              if (!mapped.displayName) {
-                mapped.displayName = mapped.fullName;
-              }
-
-              validRows.push({
-                customerCode: formattedCode,
-                sortOrder,
-                fullName: mapped.fullName,
-                displayName: mapped.displayName.slice(0, 50),
-                dateOfBirth: cleanDob,
-                mobile: cleanMobile,
-                email: cleanEmail,
-                pan: rawPan,
-                aadhaar: rawAadhaar,
-                address: mapped.address,
-                notes: mapped.notes
-              });
+            const result = validateImportRow(targetEntity, mapped, index + 2, state, seenKeys);
+            if (result.status === "Valid") {
+              validRows.push(result.payload);
             } else {
-              if (!mapped.companyName || !mapped.ipoName || !mapped.openDate || !mapped.closeDate) {
-                issues.push({ row: index + 2, status: "Error", message: "Missing required Company, IPO Name, or dates." });
-                return;
-              }
-              const lot = Number(mapped.lotSize);
-              const pmin = Number(mapped.priceBandMin || 0);
-              const pmax = Number(mapped.priceBandMax || 0);
-              if (!Number.isInteger(lot) || lot <= 0 || pmax < pmin) {
-                issues.push({ row: index + 2, status: "Error", message: "Invalid Lot Size or Price Band." });
-                return;
-              }
-              const isDup = state.ipos.some(
-                (i) => String(i.ipoName || "").toLowerCase() === mapped.ipoName.toLowerCase()
-              );
-              if (isDup) {
-                issues.push({ row: index + 2, status: "Duplicate", message: `Duplicate IPO "${mapped.ipoName}" skipped.` });
-                return;
-              }
-              validRows.push({
-                ...mapped,
-                lotSize: lot,
-                priceBandMin: pmin,
-                priceBandMax: pmax
-              });
+              issues.push({ row: index + 2, status: result.status, message: result.message });
             }
           });
 
@@ -445,6 +768,14 @@ export function renderReportsView(container, state) {
     importHost.append(mappingGrid, el("div", { class: "button-row" }, validatePreviewBtn));
 
     if (previewResult) {
+      const importers = {
+        customers: saveCustomer,
+        bankAccounts: saveBankAccount,
+        tradingAccounts: saveTradingAccount,
+        cards: saveCardMetadata,
+        ipos: saveIpoMaster
+      };
+
       const confirmImportBtn = el(
         "button",
         {
@@ -452,22 +783,19 @@ export function renderReportsView(container, state) {
           class: "btn btn-primary",
           disabled: previewResult.validRows.length === 0,
           onClick: async () => {
-            if (
-              targetEntity === "customers" &&
-              previewResult.validRows.some((r) => r.pan || r.aadhaar)
-            ) {
+            const needsVault =
+              targetEntity === "bankAccounts" ||
+              (targetEntity === "customers" && previewResult.validRows.some((r) => r.pan || r.aadhaar));
+            if (needsVault) {
               const ok = await ensureVaultUnlocked();
               if (!ok) return;
             }
             confirmImportBtn.disabled = true;
             try {
+              const saveFn = importers[targetEntity] || saveIpoMaster;
               let imported = 0;
               for (const row of previewResult.validRows) {
-                if (targetEntity === "customers") {
-                  await saveCustomer(row);
-                } else {
-                  await saveIpoMaster(row);
-                }
+                await saveFn(row);
                 imported += 1;
               }
               await recordAuditEvent({
@@ -475,8 +803,9 @@ export function renderReportsView(container, state) {
                 entityType: targetEntity,
                 summary: `Imported ${imported} ${targetEntity} record(s) from workbook (${previewResult.issues.length} skipped/errors).`
               });
-              showExportMsg("success", `Imported ${imported} new ${targetEntity} record(s). Existing records were preserved.`);
+              showExportMsg("success", `Imported ${imported} new ${IMPORT_SCHEMAS[targetEntity].label} record(s). Existing records were preserved.`);
               parsedWorkbook = null;
+              pastedCsvText = "";
               previewResult = null;
               renderImportWorkspace();
             } catch (err) {

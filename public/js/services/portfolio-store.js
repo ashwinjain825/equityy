@@ -658,8 +658,8 @@ export async function saveCardMetadata(input, existing = null) {
   if (!Number.isInteger(expiryMonth) || expiryMonth < 1 || expiryMonth > 12) {
     throw new Error("Expiry month must be between 1 and 12.");
   }
-  if (!Number.isInteger(expiryYear) || expiryYear < 2020 || expiryYear > 2099) {
-    throw new Error("Expiry year must be between 2020 and 2099.");
+  if (!Number.isInteger(expiryYear) || expiryYear < 2000 || expiryYear > 2099) {
+    throw new Error("Expiry year must be between 2000 and 2099.");
   }
   if (containsForbiddenSecretPattern(input.notes)) {
     throw new Error("Security policy violation: never enter CVV, CVC, PIN, or OTP anywhere.");
