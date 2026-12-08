@@ -19,6 +19,7 @@ import {
   saveCardMetadata,
   saveCustomer,
   saveIpoMaster,
+  saveIpoTransaction,
   saveTradingAccount
 } from "/js/services/portfolio-store.js";
 import {
@@ -106,6 +107,24 @@ const IMPORT_SCHEMAS = {
       { key: "notes", label: "Notes", required: false }
     ]
   },
+  ipoTransactions: {
+    label: "IPO Buy & Sell Trades (Splits Buy + Sell)",
+    fields: [
+      { key: "customerRef", label: "Customer ID / Name (optional if Default set)", required: false },
+      { key: "ipoName", label: "IPO Name", required: true },
+      { key: "tradingRef", label: "Trading / Client Code (optional)", required: false },
+      { key: "buyDate", label: "Buy Date (YYYY-MM-DD or 12-Apr-24)", required: false },
+      { key: "buyPrice", label: "Buy Price", required: false },
+      { key: "buyQty", label: "Buy Qty", required: false },
+      { key: "buyAmount", label: "Buy Amount (fallback if Price omitted)", required: false },
+      { key: "sellDate", label: "Sell Date (YYYY-MM-DD or 30-Apr-24)", required: false },
+      { key: "sellPrice", label: "Sell Price", required: false },
+      { key: "sellQty", label: "Sell Qty", required: false },
+      { key: "sellAmount", label: "Sell Amount (fallback if Price omitted)", required: false },
+      { key: "brokerage", label: "Brokerage / Other Charges", required: false },
+      { key: "remarks", label: "Remarks / Notes", required: false }
+    ]
+  },
   ipos: {
     label: "IPO Master",
     fields: [
@@ -121,6 +140,91 @@ const IMPORT_SCHEMAS = {
     ]
   }
 };
+
+const MONTH_ABBR = {
+  jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06",
+  jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12"
+};
+
+function parseFlexibleCalendarDate(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw || ["-", "--", "0", "00"].includes(raw)) return "";
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    return calculateAgeFromDob(raw) !== null ? raw : "";
+  }
+
+  // Excel serial number (e.g. 45394 -> 2024-04-12)
+  if (/^\d{5}(\.\d+)?$/.test(raw)) {
+    const serial = Math.floor(Number(raw));
+    if (serial >= 20000 && serial <= 80000) {
+      const dt = new Date(Date.UTC(1899, 11, 30) + serial * 86400000);
+      const iso = dt.toISOString().slice(0, 10);
+      return calculateAgeFromDob(iso) !== null ? iso : "";
+    }
+  }
+
+  // DD-MMM-YY or DD-MMM-YYYY (e.g. 12-Apr-24, 30-Apr-2024)
+  const monMatch = /^(\d{1,2})[\s\-\/]([A-Za-z]{3,9})[\s\-\/](\d{2,4})$/.exec(raw);
+  if (monMatch) {
+    const day = monMatch[1].padStart(2, "0");
+    const month = MONTH_ABBR[monMatch[2].slice(0, 3).toLowerCase()];
+    const rawY = Number(monMatch[3]);
+    const year = monMatch[3].length === 2 ? String(rawY >= 70 ? 1900 + rawY : 2000 + rawY) : String(rawY);
+    if (month) {
+      const iso = `${year}-${month}-${day}`;
+      return calculateAgeFromDob(iso) !== null ? iso : "";
+    }
+  }
+
+  // DD/MM/YYYY or DD-MM-YYYY or DD/MM/YY
+  const numMatch = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/.exec(raw);
+  if (numMatch) {
+    const day = numMatch[1].padStart(2, "0");
+    const month = numMatch[2].padStart(2, "0");
+    const rawY = Number(numMatch[3]);
+    const year = numMatch[3].length === 2 ? String(rawY >= 70 ? 1900 + rawY : 2000 + rawY) : String(rawY);
+    const iso = `${year}-${month}-${day}`;
+    return calculateAgeFromDob(iso) !== null ? iso : "";
+  }
+
+  return "";
+}
+
+function parseMoneyValue(value) {
+  const s = String(value ?? "").replace(/[₹$,\s]/g, "").replace(/^rs\.?/i, "").trim();
+  if (!s || ["-", "--", "na", "n/a"].includes(s.toLowerCase())) return 0;
+  const num = Number(s);
+  return Number.isFinite(num) ? roundCurrency(num) : NaN;
+}
+
+function resolveTradingAccountForTrade(customer, tradingRef, defaultTradingId, tradingAccounts) {
+  const custAccounts = tradingAccounts.filter((t) => t.customerId === customer.id && t.status !== "archived");
+  const allCustAccounts = custAccounts.length ? custAccounts : tradingAccounts.filter((t) => t.customerId === customer.id);
+  if (!allCustAccounts.length) return null;
+
+  const ref = cleanOptionalText(tradingRef);
+  if (ref) {
+    const lower = ref.toLowerCase();
+    const upper = ref.toUpperCase();
+    const matched = allCustAccounts.find(
+      (t) =>
+        t.id === ref ||
+        String(t.tradingCode || "").toUpperCase() === upper ||
+        String(t.dematNumber || "").toUpperCase() === upper ||
+        String(t.tradingAccountCode || "").toUpperCase() === upper ||
+        String(t.brokerName || "").trim().toLowerCase() === lower
+    );
+    if (matched) return matched;
+    return null;
+  }
+
+  if (defaultTradingId) {
+    const chosen = allCustAccounts.find((t) => t.id === defaultTradingId);
+    if (chosen) return chosen;
+  }
+  return allCustAccounts[0];
+}
 
 function cleanOptionalText(val) {
   const s = String(val ?? "").trim();
@@ -209,7 +313,7 @@ function inferCardNetwork(networkText, digits) {
   return "Other";
 }
 
-function validateImportRow(targetEntity, mapped, rowNumber, state, seenKeys) {
+function validateImportRow(targetEntity, mapped, rowNumber, state, seenKeys, importOptions = {}) {
   if (targetEntity === "customers") {
     if (!mapped.fullName) return { status: "Error", message: "Missing required Full Name." };
 
@@ -438,6 +542,156 @@ function validateImportRow(targetEntity, mapped, rowNumber, state, seenKeys) {
     };
   }
 
+  if (targetEntity === "ipoTransactions") {
+    const customer =
+      (cleanOptionalText(mapped.customerRef)
+        ? resolveCustomerByRef(mapped.customerRef, state.customers)
+        : state.customers.find((c) => c.id === importOptions.defaultCustomerId)) || null;
+    if (!customer) {
+      return { status: "Error", message: "Customer not resolved. Select a Default Customer above or map a valid Customer ID/Name column." };
+    }
+
+    const trading = resolveTradingAccountForTrade(
+      customer,
+      mapped.tradingRef,
+      importOptions.defaultTradingId,
+      state.tradingAccounts
+    );
+    if (!trading) {
+      return {
+        status: "Error",
+        message: `No trading/demat account found for ${customer.displayName} (${customer.customerCode}). Import demate.csv or add a trading account first.`
+      };
+    }
+
+    const ipoName = cleanOptionalText(mapped.ipoName).slice(0, 120);
+    if (!ipoName) return { status: "Error", message: "Missing IPO Name." };
+
+    const brokerageVal = parseMoneyValue(mapped.brokerage);
+    if (Number.isNaN(brokerageVal) || brokerageVal < 0) {
+      return { status: "Error", message: `Invalid Brokerage/Other value "${mapped.brokerage}".` };
+    }
+
+    const buyDate = parseFlexibleCalendarDate(mapped.buyDate);
+    const buyQtyRaw = parseMoneyValue(mapped.buyQty);
+    let buyPrice = parseMoneyValue(mapped.buyPrice);
+    const buyAmount = parseMoneyValue(mapped.buyAmount);
+
+    const sellDate = parseFlexibleCalendarDate(mapped.sellDate);
+    const sellQtyRaw = parseMoneyValue(mapped.sellQty);
+    let sellPrice = parseMoneyValue(mapped.sellPrice);
+    const sellAmount = parseMoneyValue(mapped.sellAmount);
+
+    const hasBuy = Boolean(buyDate || buyQtyRaw > 0 || buyPrice > 0 || buyAmount > 0);
+    const hasSell = Boolean(sellDate || sellQtyRaw > 0 || sellPrice > 0 || sellAmount > 0);
+    if (!hasBuy && !hasSell) {
+      return { status: "Error", message: `Row for "${ipoName}" has neither Buy nor Sell details.` };
+    }
+
+    const payloads = [];
+    const skippedMsgs = [];
+    const baseRemarks = cleanOptionalText(mapped.remarks).slice(0, 400);
+
+    if (hasBuy) {
+      const buyQty = Math.round(buyQtyRaw);
+      if ((!buyPrice || buyPrice <= 0) && buyAmount > 0 && buyQty > 0) {
+        buyPrice = roundCurrency(buyAmount / buyQty);
+      }
+      if (!buyDate || !Number.isInteger(buyQty) || buyQty <= 0 || Number.isNaN(buyPrice) || buyPrice <= 0) {
+        return {
+          status: "Error",
+          message: `Invalid Buy details for "${ipoName}" (need valid Buy Date, Buy Qty > 0, and Buy Price > 0).`
+        };
+      }
+      const buyKey = `${customer.id}|${ipoName.toLowerCase()}|Buy|${buyDate}|${buyQty}|${buyPrice}`;
+      const isBuyDup =
+        seenKeys.has(buyKey) ||
+        state.ipoTransactions.some(
+          (t) =>
+            t.customerId === customer.id &&
+            String(t.ipoName || "").toLowerCase() === ipoName.toLowerCase() &&
+            t.transactionType === "Buy" &&
+            t.transactionDate === buyDate &&
+            Number(t.quantity) === buyQty &&
+            roundCurrency(t.pricePerShare) === buyPrice
+        );
+      if (isBuyDup) {
+        skippedMsgs.push(`Duplicate Buy for "${ipoName}" (${buyDate})`);
+      } else {
+        seenKeys.add(buyKey);
+        payloads.push({
+          customerId: customer.id,
+          tradingAccountId: trading.id,
+          ipoName,
+          transactionType: "Buy",
+          transactionDate: buyDate,
+          quantity: buyQty,
+          pricePerShare: buyPrice,
+          brokerage: hasSell ? 0 : brokerageVal,
+          otherCharges: 0,
+          settlementStatus: "Settled",
+          postToLedger: Boolean(importOptions.postTradesToLedger),
+          remarks: baseRemarks,
+          ipoSeedDate: buyDate,
+          ipoSeedPrice: buyPrice,
+          ipoSeedQty: buyQty
+        });
+      }
+    }
+
+    if (hasSell) {
+      const sellQty = Math.round(sellQtyRaw);
+      if ((!sellPrice || sellPrice <= 0) && sellAmount > 0 && sellQty > 0) {
+        sellPrice = roundCurrency(sellAmount / sellQty);
+      }
+      if (!sellDate || !Number.isInteger(sellQty) || sellQty <= 0 || Number.isNaN(sellPrice) || sellPrice <= 0) {
+        return {
+          status: "Error",
+          message: `Invalid Sell details for "${ipoName}" (need valid Sell Date, Sell Qty > 0, and Sell Price > 0).`
+        };
+      }
+      const sellKey = `${customer.id}|${ipoName.toLowerCase()}|Sell|${sellDate}|${sellQty}|${sellPrice}`;
+      const isSellDup =
+        seenKeys.has(sellKey) ||
+        state.ipoTransactions.some(
+          (t) =>
+            t.customerId === customer.id &&
+            String(t.ipoName || "").toLowerCase() === ipoName.toLowerCase() &&
+            t.transactionType === "Sell" &&
+            t.transactionDate === sellDate &&
+            Number(t.quantity) === sellQty &&
+            roundCurrency(t.pricePerShare) === sellPrice
+        );
+      if (isSellDup) {
+        skippedMsgs.push(`Duplicate Sell for "${ipoName}" (${sellDate})`);
+      } else {
+        seenKeys.add(sellKey);
+        payloads.push({
+          customerId: customer.id,
+          tradingAccountId: trading.id,
+          ipoName,
+          transactionType: "Sell",
+          transactionDate: sellDate,
+          quantity: sellQty,
+          pricePerShare: sellPrice,
+          brokerage: brokerageVal,
+          otherCharges: 0,
+          settlementStatus: "Settled",
+          postToLedger: Boolean(importOptions.postTradesToLedger),
+          remarks: baseRemarks,
+          ipoSeedDate: buyDate || sellDate,
+          ipoSeedPrice: buyPrice > 0 ? buyPrice : sellPrice,
+          ipoSeedQty: payloads[0]?.quantity || sellQty
+        });
+      }
+    }
+
+    if (!payloads.length) {
+      return { status: "Duplicate", message: `${skippedMsgs.join("; ")} skipped.` };
+    }
+    return { status: "Valid", payloads, warningNote: skippedMsgs.join("; ") };
+  }
+
   // IPO Master
   if (!mapped.companyName || !mapped.ipoName || !mapped.openDate || !mapped.closeDate) {
     return { status: "Error", message: "Missing required Company, IPO Name, or dates." };
@@ -544,6 +798,9 @@ export function renderReportsView(container, state) {
   let parsedWorkbook = null;
   let pastedCsvText = "";
   let targetEntity = "customers";
+  let defaultTradeCustomerId = "";
+  let defaultTradeAccountId = "";
+  let postTradesToLedger = false;
   let columnMapping = {};
   let previewResult = null;
 
@@ -552,7 +809,7 @@ export function renderReportsView(container, state) {
     const safeHeaders = headers.filter((h) => !/(password|pass|pin|cvv|cvc|otp|tpin)/i.test(h));
     const aliases = {
       customerCode: ["id", "customerid", "customercode", "custcode"],
-      customerRef: ["id", "customercode", "customerid", "custcode", "customerref", "custno"],
+      customerRef: ["id", "customercode", "customerid", "custcode", "customerref", "custno", "customer"],
       fullName: ["name", "fullname", "customername"],
       dateOfBirth: ["dob", "dateofbirth", "birthdate"],
       mobile: ["mobile", "emailmob", "phone", "mob"],
@@ -575,7 +832,19 @@ export function renderReportsView(container, state) {
       cardName: ["cardname", "cardlabel", "variant", "label"],
       cardholderName: ["cardholder", "holdername", "holder"],
       cardNetwork: ["network", "cardnetwork", "scheme"],
-      cardType: ["cardtype", "type"]
+      cardType: ["cardtype", "type"],
+      ipoName: ["iponame", "ipo", "stock", "companyname", "company", "share"],
+      tradingRef: ["tradingcode", "tradingid", "tradingaccount", "clientid", "dematno", "dematnumber", "dematid", "brokername"],
+      buyDate: ["buydate", "purchasedate", "allotmentdate"],
+      buyPrice: ["buyprice", "buyrate", "allotmentprice", "costprice"],
+      buyQty: ["buyqty", "buyquantity", "allottedqty", "qtybought"],
+      buyAmount: ["buyamount", "buyvalue", "invested", "cost"],
+      sellDate: ["selldate", "saledate", "exitdate"],
+      sellPrice: ["sellprice", "sellrate", "saleprice", "exitprice"],
+      sellQty: ["sellqty", "sellquantity", "qtysold"],
+      sellAmount: ["sellamount", "sellvalue", "saleamount", "proceeds"],
+      brokerage: ["brokerageother", "brokerage", "charges", "fees", "stt"],
+      remarks: ["remarks", "notes"]
     };
     const candidates = [norm(targetKey), ...(aliases[targetKey] || [])];
     for (const c of candidates) {
@@ -709,6 +978,79 @@ export function renderReportsView(container, state) {
     );
 
     const schema = IMPORT_SCHEMAS[targetEntity];
+
+    const tradeOptionsPanel =
+      targetEntity === "ipoTransactions"
+        ? (() => {
+            const availTradings = defaultTradeCustomerId
+              ? state.tradingAccounts.filter((t) => t.customerId === defaultTradeCustomerId)
+              : state.tradingAccounts;
+            const ledgerCheck = el("input", {
+              type: "checkbox",
+              id: "import-trade-post-ledger",
+              checked: postTradesToLedger,
+              onChange: (e) => {
+                postTradesToLedger = e.target.checked;
+                previewResult = null;
+              }
+            });
+            return el(
+              "div",
+              { class: "form-grid-2", style: "margin-bottom: 0.9rem;" },
+              el(
+                "div",
+                { class: "field" },
+                el("label", { for: "import-trade-default-cust" }, "Default Customer (for single-customer sheets)"),
+                el(
+                  "select",
+                  {
+                    id: "import-trade-default-cust",
+                    onChange: (e) => {
+                      defaultTradeCustomerId = e.target.value;
+                      defaultTradeAccountId = "";
+                      previewResult = null;
+                      renderImportWorkspace();
+                    }
+                  },
+                  el("option", { value: "", selected: !defaultTradeCustomerId }, "— Use Customer ID column from CSV —"),
+                  state.customers.map((c) =>
+                    el("option", { value: c.id, selected: defaultTradeCustomerId === c.id }, `${c.customerCode} · ${c.displayName}`)
+                  )
+                )
+              ),
+              el(
+                "div",
+                { class: "field" },
+                el("label", { for: "import-trade-default-acct" }, "Default Trading / Demat Account"),
+                el(
+                  "select",
+                  {
+                    id: "import-trade-default-acct",
+                    onChange: (e) => {
+                      defaultTradeAccountId = e.target.value;
+                      previewResult = null;
+                    }
+                  },
+                  el("option", { value: "", selected: !defaultTradeAccountId }, "— Auto-pick customer's active trading account —"),
+                  availTradings.map((t) =>
+                    el(
+                      "option",
+                      { value: t.id, selected: defaultTradeAccountId === t.id },
+                      `${t.customerName} · ${t.brokerName} (${t.tradingCode})`
+                    )
+                  )
+                )
+              ),
+              el(
+                "label",
+                { class: "checkbox-label", for: "import-trade-post-ledger", style: "grid-column: 1 / -1;" },
+                ledgerCheck,
+                el("span", {}, "Post settled Buy/Sell entries to Trading Account Ledger & update current balance (leave unchecked for historical archive)")
+              )
+            );
+          })()
+        : null;
+
     const mappingGrid = el(
       "div",
       { class: "form-grid-3" },
@@ -750,9 +1092,20 @@ export function renderReportsView(container, state) {
               const col = columnMapping[f.key];
               mapped[f.key] = col ? String(raw[col] ?? "").trim() : "";
             }
-            const result = validateImportRow(targetEntity, mapped, index + 2, state, seenKeys);
+            const result = validateImportRow(targetEntity, mapped, index + 2, state, seenKeys, {
+              defaultCustomerId: defaultTradeCustomerId,
+              defaultTradingId: defaultTradeAccountId,
+              postTradesToLedger
+            });
             if (result.status === "Valid") {
-              validRows.push(result.payload);
+              if (Array.isArray(result.payloads)) {
+                validRows.push(...result.payloads);
+                if (result.warningNote) {
+                  issues.push({ row: index + 2, status: "Duplicate", message: result.warningNote });
+                }
+              } else {
+                validRows.push(result.payload);
+              }
             } else {
               issues.push({ row: index + 2, status: result.status, message: result.message });
             }
@@ -765,7 +1118,7 @@ export function renderReportsView(container, state) {
       "Validate & Preview Import"
     );
 
-    importHost.append(mappingGrid, el("div", { class: "button-row" }, validatePreviewBtn));
+    importHost.append(...(tradeOptionsPanel ? [tradeOptionsPanel] : []), mappingGrid, el("div", { class: "button-row" }, validatePreviewBtn));
 
     if (previewResult) {
       const importers = {
@@ -792,11 +1145,39 @@ export function renderReportsView(container, state) {
             }
             confirmImportBtn.disabled = true;
             try {
-              const saveFn = importers[targetEntity] || saveIpoMaster;
               let imported = 0;
-              for (const row of previewResult.validRows) {
-                await saveFn(row);
-                imported += 1;
+              if (targetEntity === "ipoTransactions") {
+                const ipoByName = new Map();
+                for (const ipo of state.ipos) {
+                  if (ipo.ipoName) ipoByName.set(String(ipo.ipoName).trim().toLowerCase(), ipo.id);
+                  if (ipo.companyName) ipoByName.set(String(ipo.companyName).trim().toLowerCase(), ipo.id);
+                }
+                for (const row of previewResult.validRows) {
+                  const key = row.ipoName.trim().toLowerCase();
+                  let ipoId = ipoByName.get(key);
+                  if (!ipoId) {
+                    ipoId = await saveIpoMaster({
+                      companyName: row.ipoName,
+                      ipoName: row.ipoName,
+                      ipoType: "Mainboard",
+                      openDate: row.ipoSeedDate,
+                      closeDate: row.ipoSeedDate,
+                      priceBandMin: row.ipoSeedPrice,
+                      priceBandMax: row.ipoSeedPrice,
+                      lotSize: row.ipoSeedQty || 1,
+                      issueSize: ""
+                    });
+                    ipoByName.set(key, ipoId);
+                  }
+                  await saveIpoTransaction({ ...row, ipoId });
+                  imported += 1;
+                }
+              } else {
+                const saveFn = importers[targetEntity] || saveIpoMaster;
+                for (const row of previewResult.validRows) {
+                  await saveFn(row);
+                  imported += 1;
+                }
               }
               await recordAuditEvent({
                 action: "EXCEL_IMPORT",
@@ -818,11 +1199,21 @@ export function renderReportsView(container, state) {
         `Confirm Import (${previewResult.validRows.length} New Record(s))`
       );
 
+      const buyCount = targetEntity === "ipoTransactions"
+        ? previewResult.validRows.filter((r) => r.transactionType === "Buy").length
+        : 0;
+      const sellCount = targetEntity === "ipoTransactions"
+        ? previewResult.validRows.filter((r) => r.transactionType === "Sell").length
+        : 0;
+
       importHost.append(
         el(
           "div",
           { class: "import-preview-summary" },
           statusBadge(`${previewResult.validRows.length} Valid New`, "success"),
+          ...(targetEntity === "ipoTransactions"
+            ? [statusBadge(`${buyCount} Buy · ${sellCount} Sell`, "info")]
+            : []),
           statusBadge(`${previewResult.issues.filter((i) => i.status === "Duplicate").length} Duplicates Skipped`, "warning"),
           statusBadge(`${previewResult.issues.filter((i) => i.status === "Error").length} Validation Errors`, "error")
         ),

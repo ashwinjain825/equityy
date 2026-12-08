@@ -120,6 +120,8 @@ export async function buildBankExportRows(bankAccounts, includeUnmasked) {
 }
 
 export function parseCsvText(text) {
+  const firstLine = String(text || "").split(/\r?\n/, 1)[0] || "";
+  const delimiter = firstLine.includes("\t") && !firstLine.includes(",") ? "\t" : ",";
   const rows = [];
   let row = [];
   let cell = "";
@@ -139,7 +141,7 @@ export function parseCsvText(text) {
       }
     } else if (ch === '"') {
       inQuotes = true;
-    } else if (ch === ",") {
+    } else if (ch === delimiter) {
       row.push(cell);
       cell = "";
     } else if (ch === "\r" && next === "\n") {

@@ -736,6 +736,9 @@ export async function saveIpoMaster(input, existing = null) {
     ...payload,
     createdAt: serverTimestamp()
   });
+  if (!storeState.ipos.some((i) => i.id === ref.id)) {
+    storeState = { ...storeState, ipos: [{ id: ref.id, ...payload }, ...storeState.ipos] };
+  }
   return ref.id;
 }
 
