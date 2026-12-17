@@ -25,10 +25,11 @@ import {
   warmVaultCacheForState
 } from "/js/services/crypto-vault.js";
 import { saveBrokeragePreferences } from "/js/services/portfolio-store.js";
-import { formatCalendarDate, formatDateTime, renderAvatar } from "/js/ui.js";
+import { bindFormKeyboardNavigation, formatCalendarDate, formatDateTime, renderAvatar } from "/js/ui.js";
 import {
   createDataTable,
   createField,
+  createFormSection,
   createPageHeader,
   el,
   ensureVaultUnlocked,
@@ -211,28 +212,35 @@ export function openEditVaultPasswordModal(user, state, onSuccess) {
             createIcon("check-circle", 17),
             el("span", {}, unlocked ? "Email verified. Existing encrypted data will be re-encrypted automatically." : "Email verified. Enter your current and new vault password.")
           ),
-          currentPass
-            ? el(
+          createFormSection(
+            "Vault Credentials",
+            currentPass
+              ? el(
+                  "div",
+                  { class: "field" },
+                  el("label", { for: "vault-edit-current" }, "Current Vault Password ", el("span", { class: "req" }, "*")),
+                  currentPass.wrap,
+                  el("span", { id: currentPass.errId, class: "field-error", hidden: true })
+                )
+              : null,
+            el(
+              "div",
+              { class: "form-grid-2" },
+              el(
                 "div",
                 { class: "field" },
-                el("label", { for: "vault-edit-current" }, "Current Vault Password ", el("span", { class: "req" }, "*")),
-                currentPass.wrap,
-                el("span", { id: currentPass.errId, class: "field-error", hidden: true })
+                el("label", { for: "vault-edit-new" }, "New Vault Password ", el("span", { class: "req" }, "*")),
+                newPass.wrap,
+                el("span", { id: newPass.errId, class: "field-error", hidden: true })
+              ),
+              el(
+                "div",
+                { class: "field" },
+                el("label", { for: "vault-edit-confirm" }, "Confirm New Vault Password ", el("span", { class: "req" }, "*")),
+                confirmPass.wrap,
+                el("span", { id: confirmPass.errId, class: "field-error", hidden: true })
               )
-            : null,
-          el(
-            "div",
-            { class: "field" },
-            el("label", { for: "vault-edit-new" }, "New Vault Password ", el("span", { class: "req" }, "*")),
-            newPass.wrap,
-            el("span", { id: newPass.errId, class: "field-error", hidden: true })
-          ),
-          el(
-            "div",
-            { class: "field" },
-            el("label", { for: "vault-edit-confirm" }, "Confirm New Vault Password ", el("span", { class: "req" }, "*")),
-            confirmPass.wrap,
-            el("span", { id: confirmPass.errId, class: "field-error", hidden: true })
+            )
           ),
           el(
             "div",
@@ -391,6 +399,7 @@ export function renderSettingsView(
     el("div", { class: "form-grid-3" }, brokTypeF, brokValF, otherRateF),
     el("div", { class: "button-row" }, savePrefsBtn)
   );
+  bindFormKeyboardNavigation(prefsForm);
 
   const sessionCheckFeedback = el("span", { class: "inline-feedback", role: "status", "aria-live": "polite" });
 

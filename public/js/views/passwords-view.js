@@ -18,6 +18,7 @@ import {
   createDataTable,
   createEmptyState,
   createField,
+  createFormSection,
   createPageHeader,
   createStatCard,
   createVaultTextNode,
@@ -178,11 +179,17 @@ export async function openPasswordModal(state, defaultCustomerId = "", existing 
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
-        el("div", { class: "form-grid-2" }, custF, categoryF),
-        el("div", { class: "form-grid-2" }, platformF, urlF),
-        el("div", { class: "form-grid-2" }, usernameF, passwordF),
-        tpinF,
-        notesF,
+        createFormSection(
+          "Customer & Platform",
+          el("div", { class: "form-grid-2" }, custF, categoryF),
+          el("div", { class: "form-grid-2" }, platformF, urlF)
+        ),
+        createFormSection(
+          "Encrypted Credentials",
+          el("div", { class: "form-grid-2" }, usernameF, passwordF),
+          tpinF,
+          notesF
+        ),
         el(
           "div",
           { class: "modal-actions" },

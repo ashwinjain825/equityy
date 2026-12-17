@@ -15,6 +15,7 @@ import {
   createBankAccountDisplayNode,
   createDataTable,
   createField,
+  createFormSection,
   createPageHeader,
   createStatCard,
   el,
@@ -70,11 +71,20 @@ function openFdModal(state, existing = null) {
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
-        el("div", { class: "form-grid-2" }, custF, bankF),
-        el("div", { class: "form-grid-3" }, fdNoF, principalF, rateF),
-        el("div", { class: "form-grid-3" }, intTypeF, freqF, statusF),
-        el("div", { class: "form-grid-3" }, startF, matDateF, matAmtF),
-        notesF,
+        createFormSection(
+          "Customer & Linked Bank",
+          el("div", { class: "form-grid-2" }, custF, bankF)
+        ),
+        createFormSection(
+          "Deposit & Interest Terms",
+          el("div", { class: "form-grid-3" }, fdNoF, principalF, rateF),
+          el("div", { class: "form-grid-3" }, intTypeF, freqF, statusF)
+        ),
+        createFormSection(
+          "Maturity Schedule & Notes",
+          el("div", { class: "form-grid-3" }, startF, matDateF, matAmtF),
+          notesF
+        ),
         el(
           "div",
           { class: "modal-actions" },
@@ -287,12 +297,18 @@ function openMutualFundModal(state, existing = null) {
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
-        el("div", { class: "form-grid-2" }, custF, amcF),
-        el("div", { class: "form-grid-2" }, schemeF, catF),
-        el("div", { class: "form-grid-3" }, folioF, typeF, dateF),
-        el("div", { class: "form-grid-3" }, amtF, navF, unitsF),
-        el("div", { class: "form-grid-2" }, currUnitsF, manValF),
-        notesF,
+        createFormSection(
+          "Customer & Scheme Details",
+          el("div", { class: "form-grid-2" }, custF, amcF),
+          el("div", { class: "form-grid-2" }, schemeF, catF),
+          el("div", { class: "form-grid-3" }, folioF, typeF, dateF)
+        ),
+        createFormSection(
+          "Units & Valuation",
+          el("div", { class: "form-grid-3" }, amtF, navF, unitsF),
+          el("div", { class: "form-grid-2" }, currUnitsF, manValF),
+          notesF
+        ),
         el(
           "div",
           { class: "modal-actions" },
@@ -354,9 +370,12 @@ function openMfRedemptionModal(mf) {
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
-        el("div", { class: "form-grid-2" }, unitsF, amtF),
-        el("div", { class: "form-grid-2" }, navF, dateF),
-        remF,
+        createFormSection(
+          "Redemption Units & Proceeds",
+          el("div", { class: "form-grid-2" }, unitsF, amtF),
+          el("div", { class: "form-grid-2" }, navF, dateF),
+          remF
+        ),
         el(
           "div",
           { class: "modal-actions" },

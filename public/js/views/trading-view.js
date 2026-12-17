@@ -16,6 +16,7 @@ import { openTradingAccountModal } from "/js/views/customers-view.js";
 import {
   createDataTable,
   createField,
+  createFormSection,
   createPageHeader,
   createStatCard,
   el,
@@ -156,11 +157,17 @@ export function openLedgerEntryModal(state, defaultTradingAccountId = "", forceM
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
-        acctF,
-        el("div", { class: "form-grid-3" }, typeF, dirF, amtF),
-        el("div", { class: "form-grid-3" }, dateF, refF, ipoF),
-        descF,
-        reasonF,
+        createFormSection(
+          "Account & Entry Type",
+          acctF,
+          el("div", { class: "form-grid-3" }, typeF, dirF, amtF)
+        ),
+        createFormSection(
+          "Reference & Audit Details",
+          el("div", { class: "form-grid-3" }, dateF, refF, ipoF),
+          descF,
+          reasonF
+        ),
         el(
           "div",
           { class: "modal-actions" },

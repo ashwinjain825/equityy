@@ -48,6 +48,7 @@ import {
   subscribePortfolioStore
 } from "/js/services/portfolio-store.js";
 import {
+  bindFormKeyboardNavigation,
   clearBanner,
   hydrateStaticIcons,
   initDialogs,
@@ -182,6 +183,12 @@ const validateSignupForm = bindFormValidation(signupForm);
 const validateForgotForm = bindFormValidation(forgotForm);
 const validateSetupForm = bindFormValidation(setupForm);
 const validateEditForm = bindFormValidation(editForm);
+
+bindFormKeyboardNavigation(loginForm);
+bindFormKeyboardNavigation(signupForm);
+bindFormKeyboardNavigation(forgotForm);
+bindFormKeyboardNavigation(setupForm);
+bindFormKeyboardNavigation(editForm);
 
 function openEditProfileModal() {
   if (!appState.profile) return;

@@ -31,6 +31,7 @@ import {
   createDataTable,
   createEmptyState,
   createField,
+  createFormSection,
   createPageHeader,
   createStatCard,
   createVaultTextNode,
@@ -187,13 +188,18 @@ async function openCustomerModal(existing = null) {
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
-        el("div", { class: "form-grid-2" }, fullNameF, displayNameF),
-        el("div", { class: "form-grid-2" }, dobF, agePreviewF),
-        el("div", { class: "form-grid-2" }, aadhaarF, panF),
-        el("div", { class: "form-grid-2" }, mobileF, emailF),
-        photoF,
-        addressF,
-        notesF,
+        createFormSection(
+          "Identity & KYC Details",
+          el("div", { class: "form-grid-2" }, fullNameF, displayNameF),
+          el("div", { class: "form-grid-2" }, dobF, agePreviewF),
+          el("div", { class: "form-grid-2" }, aadhaarF, panF)
+        ),
+        createFormSection(
+          "Contact & Address",
+          el("div", { class: "form-grid-2" }, mobileF, emailF),
+          addressF
+        ),
+        createFormSection("Profile & Notes", photoF, notesF),
         el(
           "div",
           { class: "modal-actions" },
@@ -352,11 +358,17 @@ export async function openBankAccountModal(customerId, customers, existing = nul
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
-        el("div", { class: "form-grid-2" }, custField, typeF),
-        el("div", { class: "form-grid-2" }, bankNameF, holderF),
-        el("div", { class: "form-grid-2" }, acctNoF, ifscF),
-        el("div", { class: "form-grid-3" }, bankCustIdF, mobileF, branchF),
-        notesF,
+        createFormSection(
+          "Account Ownership",
+          el("div", { class: "form-grid-2" }, custField, typeF),
+          el("div", { class: "form-grid-2" }, bankNameF, holderF)
+        ),
+        createFormSection(
+          "Banking Coordinates",
+          el("div", { class: "form-grid-2" }, acctNoF, ifscF),
+          el("div", { class: "form-grid-3" }, bankCustIdF, mobileF, branchF)
+        ),
+        createFormSection("Remarks", notesF),
         el(
           "div",
           { class: "modal-actions" },
@@ -501,12 +513,18 @@ export function openTradingAccountModal(customerId, customers, existing = null) 
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
-        el("div", { class: "form-grid-2" }, custField, brokerF),
-        el("div", { class: "form-grid-2" }, codeF, dematF),
-        el("div", { class: "form-grid-2" }, depositoryF, holderF),
-        el("div", { class: "form-grid-2" }, mobileF, emailF),
-        openingF,
-        notesF,
+        createFormSection(
+          "Broker & Demat Details",
+          el("div", { class: "form-grid-2" }, custField, brokerF),
+          el("div", { class: "form-grid-2" }, codeF, dematF),
+          el("div", { class: "form-grid-2" }, depositoryF, holderF)
+        ),
+        createFormSection(
+          "Contact & Opening Balance",
+          el("div", { class: "form-grid-2" }, mobileF, emailF),
+          openingF,
+          notesF
+        ),
         el(
           "div",
           { class: "modal-actions" },
@@ -642,11 +660,17 @@ function openCardModal(customerId, customers, existing = null) {
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
-        el("div", { class: "form-grid-2" }, custField, cardNameF),
-        el("div", { class: "form-grid-2" }, bankF, holderF),
-        el("div", { class: "form-grid-3" }, last4F, expMonthF, expYearF),
-        el("div", { class: "form-grid-2" }, netF, typeF),
-        notesF,
+        createFormSection(
+          "Card Ownership & Issuer",
+          el("div", { class: "form-grid-2" }, custField, cardNameF),
+          el("div", { class: "form-grid-2" }, bankF, holderF)
+        ),
+        createFormSection(
+          "Card Metadata",
+          el("div", { class: "form-grid-3" }, last4F, expMonthF, expYearF),
+          el("div", { class: "form-grid-2" }, netF, typeF),
+          notesF
+        ),
         el(
           "div",
           { class: "modal-actions" },

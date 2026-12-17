@@ -28,6 +28,7 @@ import {
   createBankAccountDisplayNode,
   createDataTable,
   createField,
+  createFormSection,
   createPageHeader,
   createStatCard,
   el,
@@ -101,9 +102,12 @@ function openIpoMasterModal(existing = null) {
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
-        nameF,
-        el("div", { class: "form-grid-2" }, minPriceF, maxPriceF),
-        el("div", { class: "form-grid-2" }, lotF, allotDateF),
+        createFormSection("IPO Details", nameF),
+        createFormSection(
+          "Price Band, Lot & Allotment",
+          el("div", { class: "form-grid-2" }, minPriceF, maxPriceF),
+          el("div", { class: "form-grid-2" }, lotF, allotDateF)
+        ),
         el(
           "div",
           { class: "modal-actions" },
@@ -305,10 +309,16 @@ function openIpoAllotmentModal(state, existing = null) {
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
-        el("div", { class: "form-grid-2" }, custF, ipoF),
-        el("div", { class: "form-grid-2" }, tradingF, statusF),
-        el("div", { class: "form-grid-4" }, lotsF, qtyF, amtF, dateF),
-        notesF,
+        createFormSection(
+          "Customer & IPO Selection",
+          el("div", { class: "form-grid-2" }, custF, ipoF),
+          el("div", { class: "form-grid-2" }, tradingF, statusF)
+        ),
+        createFormSection(
+          "Allotment Breakdown",
+          el("div", { class: "form-grid-4" }, lotsF, qtyF, amtF, dateF),
+          notesF
+        ),
         el(
           "div",
           { class: "modal-actions" },
@@ -590,26 +600,35 @@ export function openIpoTransactionModal(state, existing = null) {
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
-        el("div", { class: "form-grid-2" }, custF, ipoF),
-        el("div", { class: "form-grid-3" }, tradingF, typeF, dateF),
-        el("div", { class: "form-grid-3" }, qtyF, priceF, grossF),
-        el("div", { class: "form-grid-2" }, chargesF, netF),
-        el(
-          "div",
-          { class: "form-grid-2" },
-          settleF,
+        createFormSection(
+          "Account & Trade Details",
+          el("div", { class: "form-grid-2" }, custF, ipoF),
+          el("div", { class: "form-grid-3" }, tradingF, typeF, dateF)
+        ),
+        createFormSection(
+          "Quantity, Pricing & Charges",
+          el("div", { class: "form-grid-3" }, qtyF, priceF, grossF),
+          el("div", { class: "form-grid-2" }, chargesF, netF)
+        ),
+        createFormSection(
+          "Settlement & Ledger",
           el(
             "div",
-            { class: "field" },
+            { class: "form-grid-2" },
+            settleF,
             el(
-              "label",
-              { class: "checkbox-label", for: "itx-post-ledger" },
-              postLedgerCheckbox,
-              el("span", {}, "Automatically post debit/credit to Trading Account Ledger")
+              "div",
+              { class: "field" },
+              el(
+                "label",
+                { class: "checkbox-label", for: "itx-post-ledger" },
+                postLedgerCheckbox,
+                el("span", {}, "Automatically post debit/credit to Trading Account Ledger")
+              )
             )
-          )
+          ),
+          remarksF
         ),
-        remarksF,
         el(
           "div",
           { class: "modal-actions" },
@@ -762,21 +781,27 @@ function openSettleSellRefundModal(state, tx) {
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
-        el("div", { class: "form-grid-3" }, grossPreviewF, receivedF, diffPreviewF),
-        el("div", { class: "form-grid-3" }, bankF, dateF, refNoF),
-        tx.tradingAccountId
-          ? el(
-              "div",
-              { class: "field" },
-              el(
-                "label",
-                { class: "checkbox-label", for: "settle-post-ledger" },
-                postLedgerCheckbox,
-                el("span", {}, `Post received amount to ${tx.tradingAccountLabel} ledger`)
+        createFormSection(
+          "Refund Calculation",
+          el("div", { class: "form-grid-3" }, grossPreviewF, receivedF, diffPreviewF)
+        ),
+        createFormSection(
+          "Settlement & Bank Credit",
+          el("div", { class: "form-grid-3" }, bankF, dateF, refNoF),
+          tx.tradingAccountId
+            ? el(
+                "div",
+                { class: "field" },
+                el(
+                  "label",
+                  { class: "checkbox-label", for: "settle-post-ledger" },
+                  postLedgerCheckbox,
+                  el("span", {}, `Post received amount to ${tx.tradingAccountLabel} ledger`)
+                )
               )
-            )
-          : null,
-        notesF,
+            : null,
+          notesF
+        ),
         el(
           "div",
           { class: "modal-actions" },
@@ -940,10 +965,16 @@ export function openIpoRefundModal(state, existing = null) {
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
-        el("div", { class: "form-grid-2" }, appF || diffF, bankF),
-        el("div", { class: "form-grid-2" }, amtF, dateF),
-        el("div", { class: "form-grid-2" }, refNoF, statusF),
-        notesF,
+        createFormSection(
+          "Allotment & Credit Bank",
+          el("div", { class: "form-grid-2" }, appF || diffF, bankF)
+        ),
+        createFormSection(
+          "Refund Amount & Status",
+          el("div", { class: "form-grid-2" }, amtF, dateF),
+          el("div", { class: "form-grid-2" }, refNoF, statusF),
+          notesF
+        ),
         el(
           "div",
           { class: "modal-actions" },
