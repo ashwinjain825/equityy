@@ -16,6 +16,7 @@ import {
   warmVaultCacheForState
 } from "/js/services/crypto-vault.js";
 import { getPortfolioState } from "/js/services/portfolio-store.js";
+import { bindFormKeyboardNavigation } from "/js/ui.js";
 import { bindFormValidation } from "/js/validation.js";
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -336,20 +337,84 @@ export function createDataTable({
   return wrapper;
 }
 
+export function createFormSection(title, descriptionOrChild = null, ...children) {
+  const hasDesc = typeof descriptionOrChild === "string" && descriptionOrChild.length > 0;
+  const content = hasDesc ? children : [descriptionOrChild, ...children];
+  return el(
+    "fieldset",
+    { class: "form-section" },
+    el("legend", { class: "form-section-title" }, title),
+    hasDesc ? el("p", { class: "form-section-desc" }, descriptionOrChild) : null,
+    ...content
+  );
+}
+
+function snapshotFormState(form) {
+  const entries = [];
+  for (const field of form.querySelectorAll("input, select, textarea")) {
+    if (field.type === "hidden" || field.type === "button" || field.type === "submit") continue;
+    const key = field.id || field.name || String(entries.length);
+    const val = field.type === "checkbox" || field.type === "radio" ? String(field.checked) : String(field.value ?? "");
+    entries.push(`${key}=${val}`);
+  }
+  return entries.join("\u0001");
+}
+
 /**
  * Dynamic native <dialog> modal builder for create/edit forms.
+ * Supports 3 width tiers (sm, md, lg/wide), keyboard Enter-to-advance/submit,
+ * initial field focus, and unsaved-changes Esc/close protection.
  */
-export function openModalDialog({ title, subtitle = "", wide = false, buildBody }) {
+export function openModalDialog({ title, subtitle = "", size = "", wide = false, confirmUnsaved = true, buildBody }) {
+  const resolvedSize = size || (wide ? "lg" : "md");
+  const sizeClass =
+    resolvedSize === "lg"
+      ? "modal-dialog-wide"
+      : resolvedSize === "md"
+        ? "modal-dialog-md"
+        : "";
+
   const dialog = el("dialog", {
-    class: `modal-dialog ${wide ? "modal-dialog-wide" : ""}`,
+    class: `modal-dialog ${sizeClass}`.trim(),
     closedby: "any",
     "aria-labelledby": "dynamic-modal-title"
   });
 
   const banner = el("div", { class: "alert-banner", role: "status", "aria-live": "polite", hidden: true });
-  const closeDialog = (val = "cancel") => {
-    if (dialog.open) dialog.close(val);
+  let forceClose = false;
+  let initialSnapshot = null;
+  let trackedForm = null;
+  let discardBar = null;
+  let keepEditingBtn = null;
+
+  const isFormDirty = () => {
+    if (!confirmUnsaved || !trackedForm || initialSnapshot === null) return false;
+    return snapshotFormState(trackedForm) !== initialSnapshot;
   };
+
+  const showDiscardPrompt = () => {
+    if (!discardBar) return;
+    discardBar.hidden = false;
+    keepEditingBtn?.focus();
+  };
+
+  const closeDialog = (val = "cancel") => {
+    if (!dialog.open) return;
+    const isCancelIntent = val === "cancel" || val === "dismiss";
+    if (isCancelIntent && !forceClose && isFormDirty()) {
+      showDiscardPrompt();
+      return;
+    }
+    forceClose = true;
+    dialog.close(val);
+  };
+
+  dialog.addEventListener("cancel", (e) => {
+    if (!forceClose && isFormDirty()) {
+      e.preventDefault();
+      showDiscardPrompt();
+    }
+  });
 
   dialog.addEventListener("close", () => {
     dialog.returnValue = "";
@@ -389,9 +454,73 @@ export function openModalDialog({ title, subtitle = "", wide = false, buildBody 
   };
 
   const body = buildBody({ closeDialog, showError, clearError, bindFormValidation });
+  trackedForm = body?.tagName === "FORM" ? body : body?.querySelector?.("form") || null;
+
+  if (trackedForm) {
+    bindFormKeyboardNavigation(trackedForm);
+    if (confirmUnsaved) {
+      keepEditingBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "btn btn-secondary btn-sm",
+          onClick: () => {
+            if (discardBar) discardBar.hidden = true;
+          }
+        },
+        "Keep Editing"
+      );
+      const discardBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "btn btn-danger-solid btn-sm",
+          onClick: () => {
+            forceClose = true;
+            dialog.close("cancel");
+          }
+        },
+        "Discard Changes"
+      );
+      discardBar = el(
+        "div",
+        { class: "modal-discard-bar", role: "alert", hidden: true },
+        el("span", {}, "You have unsaved changes. Discard and close?"),
+        el("div", { class: "modal-discard-actions" }, keepEditingBtn, discardBtn)
+      );
+      const actionsRow = trackedForm.querySelector(".modal-actions");
+      if (actionsRow) {
+        trackedForm.insertBefore(discardBar, actionsRow);
+      } else {
+        trackedForm.append(discardBar);
+      }
+
+      const syncDirtyAttr = () => {
+        const dirty = isFormDirty();
+        dialog.setAttribute("closedby", dirty ? "closerequest" : "any");
+        if (!dirty && discardBar) discardBar.hidden = true;
+      };
+      trackedForm.addEventListener("input", syncDirtyAttr);
+      trackedForm.addEventListener("change", syncDirtyAttr);
+    }
+  }
+
   dialog.append(header, banner, body);
   document.body.append(dialog);
+  if (trackedForm && confirmUnsaved) {
+    initialSnapshot = snapshotFormState(trackedForm);
+  }
   dialog.showModal();
+
+  if (!dialog.querySelector("[autofocus]")) {
+    const firstField = (trackedForm || body)?.querySelector(
+      'input:not([type="hidden"]):not([disabled]):not([readonly]), select:not([disabled]), textarea:not([disabled]):not([readonly])'
+    );
+    if (firstField) {
+      firstField.focus();
+    }
+  }
+
   return dialog;
 }
 
@@ -399,6 +528,8 @@ export function openConfirmDialog({ title, message, confirmLabel = "Confirm", to
   return new Promise((resolve) => {
     openModalDialog({
       title,
+      size: "sm",
+      confirmUnsaved: false,
       buildBody: ({ closeDialog, showError }) => {
         const confirmBtn = el(
           "button",
@@ -467,6 +598,8 @@ export async function ensureVaultUnlocked() {
     const isSetup = !status.configured;
     openModalDialog({
       title: isSetup ? "Initialize Encryption Vault" : "Unlock Encryption Vault",
+      size: "sm",
+      confirmUnsaved: false,
       subtitle: isSetup
         ? "Create a dedicated passphrase to encrypt Aadhaar, PAN, and Bank Account numbers with AES-256-GCM. This passphrase is never stored."
         : "Enter your Encryption Vault passphrase to access or save sensitive identifiers.",

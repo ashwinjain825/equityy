@@ -51,6 +51,59 @@ export function initPasswordToggles(root = document) {
   }
 }
 
+export function bindFormKeyboardNavigation(form) {
+  if (!form || form.dataset.kbdBound === "1") return;
+  form.dataset.kbdBound = "1";
+
+  const isEditableField = (el) => {
+    if (!el || el.disabled || el.readOnly) return false;
+    if (el.tagName === "INPUT") {
+      const t = (el.type || "text").toLowerCase();
+      if (["hidden", "submit", "button", "reset", "file"].includes(t)) return false;
+    } else if (el.tagName !== "SELECT" && el.tagName !== "TEXTAREA") {
+      return false;
+    }
+    return el.offsetParent !== null && !el.closest("[hidden]");
+  };
+
+  form.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      if (typeof form.requestSubmit === "function") {
+        form.requestSubmit();
+      }
+      return;
+    }
+
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey
+    ) {
+      const target = event.target;
+      if (!target || target.tagName !== "INPUT") return;
+      const t = (target.type || "text").toLowerCase();
+      if (["submit", "button", "reset", "file"].includes(t)) return;
+
+      const editable = Array.from(form.querySelectorAll("input, select, textarea")).filter(isEditableField);
+      const idx = editable.indexOf(target);
+      if (idx !== -1 && idx < editable.length - 1) {
+        event.preventDefault();
+        editable[idx + 1].focus();
+      } else if (idx === editable.length - 1) {
+        event.preventDefault();
+        if (typeof form.requestSubmit === "function") {
+          form.requestSubmit();
+        }
+      }
+    }
+  });
+}
+
 export function initDialogs(root = document) {
   const closeButtons = root.querySelectorAll("[data-close-dialog]");
   for (const btn of closeButtons) {
@@ -84,10 +137,14 @@ export function initDialogs(root = document) {
     for (const dialog of root.querySelectorAll('dialog[closedby="any"]')) {
       let pressedOutside = false;
       dialog.addEventListener("pointerdown", (e) => {
-        pressedOutside = outside(e, dialog);
+        pressedOutside = dialog.getAttribute("closedby") === "any" && outside(e, dialog);
       });
       dialog.addEventListener("pointerup", (e) => {
-        if (pressedOutside && outside(e, dialog)) {
+        if (
+          pressedOutside &&
+          dialog.getAttribute("closedby") === "any" &&
+          outside(e, dialog)
+        ) {
           dialog.close("dismiss");
         }
       });
