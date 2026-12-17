@@ -158,6 +158,13 @@ export function startPortfolioSubscriptions(uid, onError) {
             if (aOrder !== bOrder) return aOrder - bOrder;
             return String(a.customerCode || "").localeCompare(String(b.customerCode || ""), undefined, { numeric: true });
           });
+        } else if (name === "ipos") {
+          items.sort((a, b) => {
+            const ad = String(a.allotmentDate || a.openDate || "");
+            const bd = String(b.allotmentDate || b.openDate || "");
+            if (ad !== bd) return bd.localeCompare(ad);
+            return String(a.ipoName || "").localeCompare(String(b.ipoName || ""));
+          });
         }
         storeState = {
           ...storeState,
@@ -861,12 +868,26 @@ export async function saveCardMetadata(input, existing = null) {
 
 // ---------- IPO Master, Applications, Transactions & Refunds ----------
 
+export function ipoHasAllotments(ipoId) {
+  return storeState.ipoApplications.some(
+    (a) =>
+      a.ipoId === ipoId &&
+      (Number(a.allottedQuantity || 0) > 0 ||
+        ["Allotted", "Partially Allotted"].includes(a.allotmentStatus) ||
+        ["Allotted", "Partially Allotted"].includes(a.applicationStatus))
+  );
+}
+
 export async function saveIpoMaster(input, existing = null) {
   const uid = requireOwnerUid();
-  const priceBandMin = roundCurrency(input.priceBandMin || 0);
-  const priceBandMax = roundCurrency(input.priceBandMax || 0);
+  const ipoName = String(input.ipoName || "").trim();
+  const priceBandMin = roundCurrency(input.priceBandMin ?? input.priceBandMax ?? 0);
+  const priceBandMax = roundCurrency(input.priceBandMax ?? input.priceBandMin ?? 0);
   const lotSize = Number(input.lotSize);
 
+  if (!ipoName || ipoName.length > 120) {
+    throw new Error("IPO Name is required (max 120 characters).");
+  }
   if (priceBandMax < priceBandMin) {
     throw new Error("Max price band cannot be less than min price band.");
   }
@@ -877,23 +898,45 @@ export async function saveIpoMaster(input, existing = null) {
   const payload = {
     ownerUid: uid,
     ipoCode: existing?.ipoCode || generateCode("IPO"),
-    companyName: String(input.companyName || "").trim(),
-    ipoName: String(input.ipoName || "").trim(),
-    ipoType: input.ipoType === "SME" ? "SME" : "Mainboard",
-    openDate: String(input.openDate || "").trim(),
-    closeDate: String(input.closeDate || "").trim(),
-    allotmentDate: String(input.allotmentDate || "").trim(),
-    listingDate: String(input.listingDate || "").trim(),
+    companyName: String(input.companyName ?? existing?.companyName ?? ipoName).trim() || ipoName,
+    ipoName,
+    ipoType: (input.ipoType || existing?.ipoType) === "SME" ? "SME" : "Mainboard",
+    openDate: String(input.openDate ?? existing?.openDate ?? "").trim(),
+    closeDate: String(input.closeDate ?? existing?.closeDate ?? "").trim(),
+    allotmentDate: String(input.allotmentDate ?? existing?.allotmentDate ?? "").trim(),
+    listingDate: String(input.listingDate ?? existing?.listingDate ?? "").trim(),
     priceBandMin,
     priceBandMax,
     lotSize,
-    issueSize: String(input.issueSize || "").trim(),
-    notes: String(input.notes || "").trim(),
+    issueSize: String(input.issueSize ?? existing?.issueSize ?? "").trim(),
+    notes: String(input.notes ?? existing?.notes ?? "").trim(),
     updatedAt: serverTimestamp()
   };
 
   if (existing?.id) {
     await updateDoc(doc(db, "users", uid, "ipos", existing.id), payload);
+    if (existing.ipoName !== ipoName) {
+      const batch = writeBatch(db);
+      let hasLinked = false;
+      for (const colName of ["ipoApplications", "ipoTransactions", "ipoRefunds"]) {
+        for (const item of storeState[colName]) {
+          if (item.ipoId === existing.id && item.ipoName !== ipoName) {
+            batch.update(doc(db, "users", uid, colName, item.id), {
+              ipoName,
+              updatedAt: serverTimestamp()
+            });
+            hasLinked = true;
+          }
+        }
+      }
+      if (hasLinked) await batch.commit();
+    }
+    await recordAuditEvent({
+      action: "IPO_UPDATED",
+      entityType: "ipo",
+      entityId: existing.id,
+      summary: `Updated IPO ${payload.ipoCode} (${ipoName}).`
+    });
     return existing.id;
   }
   const ref = await addDoc(collection(db, "users", uid, "ipos"), {
@@ -903,63 +946,145 @@ export async function saveIpoMaster(input, existing = null) {
   if (!storeState.ipos.some((i) => i.id === ref.id)) {
     storeState = { ...storeState, ipos: [{ id: ref.id, ...payload }, ...storeState.ipos] };
   }
+  await recordAuditEvent({
+    action: "IPO_CREATED",
+    entityType: "ipo",
+    entityId: ref.id,
+    summary: `Added IPO ${payload.ipoCode} (${ipoName}).`
+  });
   return ref.id;
+}
+
+export async function deleteIpoMaster(ipo) {
+  const uid = requireOwnerUid();
+  if (!ipo?.id) throw new Error("IPO record not found.");
+
+  if (ipoHasAllotments(ipo.id)) {
+    throw new Error(`Cannot delete "${ipo.ipoName}" while one or more accounts have an allotment.`);
+  }
+
+  const appSnap = await getDocs(
+    query(collection(db, "users", uid, "ipoApplications"), where("ipoId", "==", ipo.id))
+  );
+  const serverHasAllotment = appSnap.docs.some((d) => {
+    const a = d.data();
+    return (
+      Number(a.allottedQuantity || 0) > 0 ||
+      ["Allotted", "Partially Allotted"].includes(a.allotmentStatus) ||
+      ["Allotted", "Partially Allotted"].includes(a.applicationStatus)
+    );
+  });
+  if (serverHasAllotment) {
+    throw new Error(`Cannot delete "${ipo.ipoName}" while one or more accounts have an allotment.`);
+  }
+
+  await deleteDoc(doc(db, "users", uid, "ipos", ipo.id));
+  await recordAuditEvent({
+    action: "IPO_DELETED",
+    entityType: "ipo",
+    entityId: ipo.id,
+    summary: `Deleted IPO ${ipo.ipoCode} (${ipo.ipoName}).`
+  });
 }
 
 export async function saveIpoApplication(input, existing = null) {
   const uid = requireOwnerUid();
   const customer = storeState.customers.find((c) => c.id === input.customerId);
-  const bank = storeState.bankAccounts.find((b) => b.id === input.bankAccountId);
-  const trading = storeState.tradingAccounts.find((t) => t.id === input.tradingAccountId);
+  const bank = input.bankAccountId ? storeState.bankAccounts.find((b) => b.id === input.bankAccountId) : null;
+  const trading = input.tradingAccountId
+    ? storeState.tradingAccounts.find((t) => t.id === input.tradingAccountId)
+    : null;
   const ipo = storeState.ipos.find((i) => i.id === input.ipoId);
 
-  if (!customer || !bank || !trading || !ipo) {
-    throw new Error("Customer, Bank Account, Trading Account, and IPO are all required.");
+  if (!customer || !ipo) {
+    throw new Error("Customer and IPO are required.");
   }
 
-  const lotsApplied = Number(input.lotsApplied);
-  const appliedQuantity = Number(input.appliedQuantity || lotsApplied * ipo.lotSize);
-  const appliedAmount = roundCurrency(input.appliedAmount || 0);
-  const mandateAmount = roundCurrency(input.mandateAmount ?? appliedAmount);
   const allottedQuantity = Number(input.allottedQuantity || 0);
-  const allottedAmount = roundCurrency(input.allottedAmount || 0);
+  if (!Number.isInteger(allottedQuantity) || allottedQuantity <= 0) {
+    throw new Error("Allotted quantity must be a positive whole number.");
+  }
+
+  const defaultRate = Number(ipo.priceBandMax || ipo.priceBandMin || 0);
+  const allottedAmount = roundCurrency(
+    input.allottedAmount !== undefined && input.allottedAmount !== ""
+      ? input.allottedAmount
+      : allottedQuantity * defaultRate
+  );
+  const lotsApplied = Number.isInteger(Number(input.lotsApplied))
+    ? Number(input.lotsApplied)
+    : Math.max(1, Math.round(allottedQuantity / Math.max(1, Number(ipo.lotSize || 1))));
+  const appliedQuantity = Number.isInteger(Number(input.appliedQuantity)) && Number(input.appliedQuantity) > 0
+    ? Number(input.appliedQuantity)
+    : allottedQuantity;
+  const appliedAmount = roundCurrency(input.appliedAmount ?? allottedAmount);
+  const mandateAmount = roundCurrency(input.mandateAmount ?? appliedAmount);
   const refundAmount = roundCurrency(input.refundAmount || 0);
+  const allotmentStatus = String(input.allotmentStatus || "Allotted");
+  const applicationStatus = String(input.applicationStatus || allotmentStatus);
+  const applicationDate = String(
+    input.allotmentDate || input.applicationDate || ipo.allotmentDate || new Date().toISOString().split("T")[0]
+  ).trim();
 
   const payload = {
     ownerUid: uid,
     customerId: customer.id,
     customerName: customer.displayName,
-    bankAccountId: bank.id,
-    bankAccountLabel: `${bank.bankName} (${bank.accountNumberMasked})`,
-    tradingAccountId: trading.id,
-    tradingAccountLabel: `${trading.brokerName} (${trading.tradingCode})`,
+    bankAccountId: bank?.id || "",
+    bankAccountLabel: bank ? `${bank.bankName} (${bank.accountNumberMasked})` : "",
+    tradingAccountId: trading?.id || "",
+    tradingAccountLabel: trading ? `${trading.brokerName} (${trading.tradingCode})` : "",
     ipoId: ipo.id,
     ipoName: ipo.ipoName,
-    applicationNumber: String(input.applicationNumber || "").trim(),
-    applicationDate: String(input.applicationDate || "").trim(),
+    applicationNumber: String(input.applicationNumber ?? existing?.applicationNumber ?? "").trim(),
+    applicationDate,
     lotsApplied,
     appliedQuantity,
     appliedAmount,
     mandateAmount,
-    allotmentStatus: String(input.allotmentStatus || "Pending"),
+    allotmentStatus,
     allottedQuantity,
     allottedAmount,
     refundAmount,
-    refundDate: String(input.refundDate || "").trim(),
-    applicationStatus: String(input.applicationStatus || "Applied"),
+    refundDate: String(input.refundDate ?? existing?.refundDate ?? "").trim(),
+    applicationStatus,
     notes: String(input.notes || "").trim(),
     updatedAt: serverTimestamp()
   };
 
   if (existing?.id) {
     await updateDoc(doc(db, "users", uid, "ipoApplications", existing.id), payload);
+    await recordAuditEvent({
+      action: "IPO_ALLOTMENT_UPDATED",
+      entityType: "ipoApplication",
+      entityId: existing.id,
+      summary: `Updated allotment for ${customer.displayName} in ${ipo.ipoName} (${allottedQuantity} shares).`
+    });
     return existing.id;
   }
   const ref = await addDoc(collection(db, "users", uid, "ipoApplications"), {
     ...payload,
     createdAt: serverTimestamp()
   });
+  await recordAuditEvent({
+    action: "IPO_ALLOTMENT_CREATED",
+    entityType: "ipoApplication",
+    entityId: ref.id,
+    summary: `Recorded allotment for ${customer.displayName} in ${ipo.ipoName} (${allottedQuantity} shares).`
+  });
   return ref.id;
+}
+
+export async function deleteIpoApplication(app) {
+  const uid = requireOwnerUid();
+  if (!app?.id) throw new Error("Allotment record not found.");
+  await deleteDoc(doc(db, "users", uid, "ipoApplications", app.id));
+  await recordAuditEvent({
+    action: "IPO_ALLOTMENT_DELETED",
+    entityType: "ipoApplication",
+    entityId: app.id,
+    summary: `Deleted allotment for ${app.customerName} in ${app.ipoName}.`
+  });
 }
 
 export function computeSuggestedBrokerage(grossAmount) {
@@ -987,14 +1112,26 @@ export async function saveIpoTransaction(input, existing = null) {
   }
 
   const grossAmount = roundCurrency(quantity * pricePerShare);
-  const brokerage = roundCurrency(input.brokerage ?? computeSuggestedBrokerage(grossAmount));
-  const otherCharges = roundCurrency(input.otherCharges || 0);
+  const isNewSell = !existing?.id && transactionType === "Sell";
+  const settlementStatus = isNewSell ? "Pending" : String(input.settlementStatus || "Settled");
+  const isPendingSell = transactionType === "Sell" && settlementStatus === "Pending";
+
+  const combinedInput =
+    input.brokerageAndCharges !== undefined
+      ? Number(input.brokerageAndCharges || 0)
+      : input.brokerage !== undefined
+        ? Number(input.brokerage || 0) + Number(input.otherCharges || 0)
+        : computeSuggestedBrokerage(grossAmount);
+
+  const brokerage = isPendingSell ? 0 : roundCurrency(combinedInput);
+  const otherCharges = 0;
   const netAmount =
     transactionType === "Buy"
-      ? roundCurrency(grossAmount + brokerage + otherCharges)
-      : roundCurrency(grossAmount - brokerage - otherCharges);
+      ? roundCurrency(grossAmount + brokerage)
+      : isPendingSell
+        ? grossAmount
+        : roundCurrency(grossAmount - brokerage);
 
-  const settlementStatus = String(input.settlementStatus || "Settled");
   const postToLedger = Boolean(input.postToLedger) && settlementStatus === "Settled";
   const transactionDate = String(input.transactionDate || new Date().toISOString().split("T")[0]);
   const remarks = String(input.remarks || "").trim();
@@ -1184,6 +1321,13 @@ export async function deleteIpoTransaction(tx) {
     await deleteDoc(d.ref);
   }
 
+  const linkedRefundsSnap = await getDocs(
+    query(collection(db, "users", uid, "ipoRefunds"), where("transactionId", "==", tx.id))
+  );
+  for (const d of linkedRefundsSnap.docs) {
+    await deleteDoc(d.ref);
+  }
+
   if ((tx.postToLedger || !linkedSnap.empty) && tx.tradingAccountId) {
     await recomputeTradingAccountLedger(uid, tx.tradingAccountId);
   }
@@ -1289,16 +1433,182 @@ export function computeTotalIpoInvestment(ipoApps = []) {
   );
 }
 
+export function computePendingSellRefunds(ipoTransactions = []) {
+  return ipoTransactions.filter(
+    (t) => t.transactionType === "Sell" && t.settlementStatus === "Pending"
+  );
+}
+
+export async function settlePendingSellRefund(tx, input) {
+  const uid = requireOwnerUid();
+  if (!tx?.id || tx.transactionType !== "Sell") {
+    throw new Error("Select a valid Pending Sell transaction.");
+  }
+
+  const grossAmount = roundCurrency(
+    tx.grossAmount || Number(tx.quantity || 0) * Number(tx.pricePerShare || 0)
+  );
+  const receivedAmount = roundCurrency(input.receivedAmount);
+  if (receivedAmount <= 0) {
+    throw new Error("Amount received must be greater than zero.");
+  }
+  if (receivedAmount > grossAmount) {
+    throw new Error(
+      `Amount received (${receivedAmount}) cannot exceed gross sale value (${grossAmount}).`
+    );
+  }
+
+  const chargesDiff = roundCurrency(Math.max(0, grossAmount - receivedAmount));
+  const refundDate = String(input.refundDate || new Date().toISOString().split("T")[0]).trim();
+  const referenceNumber = String(input.referenceNumber || tx.txCode || "").trim();
+  const notes = String(input.notes || "").trim();
+  const bank = input.bankAccountId
+    ? storeState.bankAccounts.find((b) => b.id === input.bankAccountId)
+    : null;
+  const postToLedger = Boolean(input.postToLedger) && Boolean(tx.tradingAccountId);
+
+  const txRef = doc(db, "users", uid, "ipoTransactions", tx.id);
+  await updateDoc(txRef, {
+    brokerage: chargesDiff,
+    otherCharges: 0,
+    netAmount: receivedAmount,
+    settlementStatus: "Settled",
+    postToLedger,
+    updatedAt: serverTimestamp()
+  });
+
+  if (postToLedger && tx.tradingAccountId) {
+    const trading = storeState.tradingAccounts.find((t) => t.id === tx.tradingAccountId);
+    const linkedSnap = await getDocs(
+      query(collection(db, "users", uid, "tradingLedger"), where("linkedTransactionId", "==", tx.id))
+    );
+    const ledgerPatch = {
+      date: refundDate,
+      tradingAccountId: tx.tradingAccountId,
+      tradingAccountLabel: trading
+        ? `${trading.brokerName} (${trading.tradingCode})`
+        : tx.tradingAccountLabel,
+      customerId: tx.customerId,
+      customerName: tx.customerName,
+      transactionType: "Share Sale Proceeds",
+      debitAmount: 0,
+      creditAmount: receivedAmount,
+      description: `${tx.ipoName} (Sell ${tx.quantity} @ ${tx.pricePerShare} · Refunded)`,
+      referenceNumber: tx.txCode,
+      linkedIpoId: tx.ipoId
+    };
+    if (!linkedSnap.empty) {
+      await updateDoc(linkedSnap.docs[0].ref, ledgerPatch);
+    } else {
+      await addDoc(collection(db, "users", uid, "tradingLedger"), {
+        ownerUid: uid,
+        ledgerCode: generateCode("LDG"),
+        ...ledgerPatch,
+        balanceAfter: 0,
+        linkedTransactionId: tx.id,
+        adjustmentReason: "",
+        createdAt: serverTimestamp()
+      });
+    }
+    await recomputeTradingAccountLedger(uid, tx.tradingAccountId);
+  }
+
+  const refundRef = await addDoc(collection(db, "users", uid, "ipoRefunds"), {
+    ownerUid: uid,
+    customerId: tx.customerId,
+    customerName: tx.customerName,
+    ipoId: tx.ipoId,
+    ipoName: tx.ipoName,
+    applicationId: "",
+    applicationNumber: "",
+    transactionId: tx.id,
+    txCode: tx.txCode,
+    bankAccountId: bank?.id || "",
+    bankAccountLabel: bank
+      ? `${bank.bankName} (${bank.accountNumberMasked})`
+      : tx.tradingAccountLabel || "",
+    grossAmount,
+    refundAmount: receivedAmount,
+    chargesDeducted: chargesDiff,
+    refundDate,
+    referenceNumber,
+    refundStatus: "Completed",
+    notes,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+
+  await recordAuditEvent({
+    action: "IPO_SELL_REFUND_COMPLETED",
+    entityType: "ipoRefund",
+    entityId: refundRef.id,
+    summary: `Settled ${tx.txCode} (${tx.ipoName}): received ${receivedAmount}, brokerage & charges ${chargesDiff}.`
+  });
+
+  return refundRef.id;
+}
+
 export async function saveIpoRefund(input, existing = null) {
   const uid = requireOwnerUid();
-  const app = storeState.ipoApplications.find((a) => a.id === input.applicationId);
-  const bank = storeState.bankAccounts.find((b) => b.id === input.bankAccountId);
-  if (!app || !bank) {
-    throw new Error("Select a valid IPO Application and Bank Account.");
-  }
   const refundAmount = roundCurrency(input.refundAmount);
   if (refundAmount <= 0) {
     throw new Error("Refund amount must be greater than zero.");
+  }
+
+  if (existing?.transactionId) {
+    const linkedTx = storeState.ipoTransactions.find((t) => t.id === existing.transactionId);
+    const grossAmount = roundCurrency(existing.grossAmount || linkedTx?.grossAmount || refundAmount);
+    if (refundAmount > grossAmount) {
+      throw new Error(`Refund amount (${refundAmount}) cannot exceed gross sale value (${grossAmount}).`);
+    }
+    const chargesDeducted = roundCurrency(Math.max(0, grossAmount - refundAmount));
+    const bank = input.bankAccountId
+      ? storeState.bankAccounts.find((b) => b.id === input.bankAccountId)
+      : null;
+
+    await updateDoc(doc(db, "users", uid, "ipoRefunds", existing.id), {
+      bankAccountId: bank?.id || "",
+      bankAccountLabel: bank
+        ? `${bank.bankName} (${bank.accountNumberMasked})`
+        : existing.bankAccountLabel || "",
+      grossAmount,
+      refundAmount,
+      chargesDeducted,
+      refundDate: String(input.refundDate || existing.refundDate || "").trim(),
+      referenceNumber: String(input.referenceNumber ?? existing.referenceNumber ?? "").trim(),
+      refundStatus: String(input.refundStatus || "Completed"),
+      notes: String(input.notes ?? existing.notes ?? "").trim(),
+      updatedAt: serverTimestamp()
+    });
+
+    if (linkedTx) {
+      await updateDoc(doc(db, "users", uid, "ipoTransactions", linkedTx.id), {
+        brokerage: chargesDeducted,
+        otherCharges: 0,
+        netAmount: refundAmount,
+        updatedAt: serverTimestamp()
+      });
+      if (linkedTx.postToLedger && linkedTx.tradingAccountId) {
+        const linkedSnap = await getDocs(
+          query(collection(db, "users", uid, "tradingLedger"), where("linkedTransactionId", "==", linkedTx.id))
+        );
+        if (!linkedSnap.empty) {
+          await updateDoc(linkedSnap.docs[0].ref, { creditAmount: refundAmount });
+          await recomputeTradingAccountLedger(uid, linkedTx.tradingAccountId);
+        }
+      }
+    }
+    return existing.id;
+  }
+
+  const app = input.applicationId
+    ? storeState.ipoApplications.find((a) => a.id === input.applicationId)
+    : null;
+  const bank = input.bankAccountId
+    ? storeState.bankAccounts.find((b) => b.id === input.bankAccountId)
+    : null;
+  if (!app) {
+    throw new Error("Select a valid IPO Allotment or Pending Sell entry.");
   }
 
   const payload = {
@@ -1308,9 +1618,9 @@ export async function saveIpoRefund(input, existing = null) {
     ipoId: app.ipoId,
     ipoName: app.ipoName,
     applicationId: app.id,
-    applicationNumber: app.applicationNumber,
-    bankAccountId: bank.id,
-    bankAccountLabel: `${bank.bankName} (${bank.accountNumberMasked})`,
+    applicationNumber: app.applicationNumber || "",
+    bankAccountId: bank?.id || "",
+    bankAccountLabel: bank ? `${bank.bankName} (${bank.accountNumberMasked})` : "",
     refundAmount,
     refundDate: String(input.refundDate || "").trim(),
     referenceNumber: String(input.referenceNumber || "").trim(),
@@ -1334,11 +1644,37 @@ export async function deleteIpoRefund(refund) {
   const uid = requireOwnerUid();
   if (!refund?.id) throw new Error("Refund record not found.");
   await deleteDoc(doc(db, "users", uid, "ipoRefunds", refund.id));
+
+  if (refund.transactionId) {
+    const txRef = doc(db, "users", uid, "ipoTransactions", refund.transactionId);
+    const txSnap = await getDoc(txRef).catch(() => null);
+    if (txSnap?.exists()) {
+      const txData = txSnap.data();
+      await updateDoc(txRef, {
+        brokerage: 0,
+        otherCharges: 0,
+        netAmount: roundCurrency(refund.grossAmount || txData.grossAmount || 0),
+        settlementStatus: "Pending",
+        postToLedger: false,
+        updatedAt: serverTimestamp()
+      });
+      const linkedSnap = await getDocs(
+        query(collection(db, "users", uid, "tradingLedger"), where("linkedTransactionId", "==", refund.transactionId))
+      );
+      for (const d of linkedSnap.docs) {
+        await deleteDoc(d.ref);
+      }
+      if (!linkedSnap.empty && txData.tradingAccountId) {
+        await recomputeTradingAccountLedger(uid, txData.tradingAccountId);
+      }
+    }
+  }
+
   await recordAuditEvent({
     action: "IPO_REFUND_DELETED",
     entityType: "ipoRefund",
     entityId: refund.id,
-    summary: `Deleted IPO refund for ${refund.ipoName} (${refund.applicationNumber}).`
+    summary: `Deleted IPO refund for ${refund.ipoName}${refund.txCode ? ` (${refund.txCode})` : ""}.`
   });
 }
 
