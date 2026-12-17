@@ -8,6 +8,7 @@ import { createIcon } from "/js/icons.js";
 import { recordAuditEvent } from "/js/services/audit-service.js";
 import {
   decryptSensitiveValue,
+  getCachedDecryptedValue,
   isVaultUnlocked,
   subscribeVaultStatus
 } from "/js/services/crypto-vault.js";
@@ -24,12 +25,14 @@ import {
 } from "/js/services/portfolio-store.js";
 import { ROUTES } from "/js/router.js";
 import { renderAvatar } from "/js/ui.js";
+import { buildPasswordsTable, openPasswordModal } from "/js/views/passwords-view.js";
 import {
   createDataTable,
   createEmptyState,
   createField,
   createPageHeader,
   createStatCard,
+  createVaultTextNode,
   el,
   ensureVaultUnlocked,
   formatInr,
@@ -64,10 +67,22 @@ export function clearRevealedSecrets() {
   revealedCustomerScope = null;
 }
 
-function openCustomerModal(existing = null) {
+async function openCustomerModal(existing = null) {
+  const unlocked = isVaultUnlocked();
+  const currentAadhaarLabel =
+    unlocked && existing?.aadhaarEnc
+      ? (getCachedDecryptedValue(existing.aadhaarEnc) ?? (await decryptSensitiveValue(existing.aadhaarEnc).catch(() => existing.aadhaarMasked)))
+      : existing?.aadhaarMasked || "";
+  const currentPanLabel =
+    unlocked && existing?.panEnc
+      ? (getCachedDecryptedValue(existing.panEnc) ?? (await decryptSensitiveValue(existing.panEnc).catch(() => existing.panMasked)))
+      : existing?.panMasked || "";
+
   openModalDialog({
     title: existing ? `Edit Customer · ${existing.customerCode}` : "Add New Customer",
-    subtitle: "Aadhaar and PAN are encrypted client-side (AES-256-GCM) and masked in standard views.",
+    subtitle: unlocked
+      ? "Encryption Vault is unlocked — Aadhaar and PAN are encrypted client-side (AES-256-GCM) and shown unmasked."
+      : "Aadhaar and PAN are encrypted client-side (AES-256-GCM) and masked while the vault is locked.",
     wide: true,
     buildBody: ({ closeDialog, showError, clearError, bindFormValidation }) => {
       const fullNameF = createField({
@@ -100,16 +115,16 @@ function openCustomerModal(existing = null) {
       });
       const aadhaarF = createField({
         id: "cust-aadhaar",
-        label: existing?.aadhaarMasked ? `Aadhaar Number (Current: ${existing.aadhaarMasked})` : "Aadhaar Number",
+        label: currentAadhaarLabel ? `Aadhaar Number (Current: ${currentAadhaarLabel})` : "Aadhaar Number",
         value: "",
-        hint: existing?.aadhaarMasked ? "Leave blank to keep existing encrypted Aadhaar." : "12 digits (encrypted before storage).",
+        hint: currentAadhaarLabel ? "Leave blank to keep existing encrypted Aadhaar." : "12 digits (encrypted before storage).",
         attrs: { maxlength: "14", inputmode: "numeric", placeholder: "1234 5678 9012", autocomplete: "off" }
       });
       const panF = createField({
         id: "cust-pan",
-        label: existing?.panMasked ? `PAN Number (Current: ${existing.panMasked})` : "PAN Number",
+        label: currentPanLabel ? `PAN Number (Current: ${currentPanLabel})` : "PAN Number",
         value: "",
-        hint: existing?.panMasked ? "Leave blank to keep existing encrypted PAN." : "10 characters (e.g. ABCDE1234F).",
+        hint: currentPanLabel ? "Leave blank to keep existing encrypted PAN." : "10 characters (e.g. ABCDE1234F).",
         attrs: { maxlength: "10", placeholder: "ABCDE1234F", autocomplete: "off" }
       });
       const mobileF = createField({
@@ -230,10 +245,18 @@ function openCustomerModal(existing = null) {
   });
 }
 
-export function openBankAccountModal(customerId, customers, existing = null) {
+export async function openBankAccountModal(customerId, customers, existing = null) {
+  const unlocked = isVaultUnlocked();
+  const currentAcctLabel =
+    unlocked && existing?.accountNumberEnc
+      ? (getCachedDecryptedValue(existing.accountNumberEnc) ?? (await decryptSensitiveValue(existing.accountNumberEnc).catch(() => existing.accountNumberMasked)))
+      : existing?.accountNumberMasked || "";
+
   openModalDialog({
     title: existing ? `Edit Bank Account · ${existing.bankAccountCode}` : "Add Bank Account",
-    subtitle: "Account numbers are encrypted client-side (AES-256-GCM) and masked by default.",
+    subtitle: unlocked
+      ? "Encryption Vault is unlocked — account numbers are encrypted client-side (AES-256-GCM)."
+      : "Account numbers are encrypted client-side (AES-256-GCM) and masked while the vault is locked.",
     wide: true,
     buildBody: ({ closeDialog, showError, clearError, bindFormValidation }) => {
       const custField = createField({
@@ -262,7 +285,7 @@ export function openBankAccountModal(customerId, customers, existing = null) {
       });
       const acctNoF = createField({
         id: "bnk-number",
-        label: existing?.accountNumberMasked ? `Account Number (Current: ${existing.accountNumberMasked})` : "Account Number",
+        label: currentAcctLabel ? `Account Number (Current: ${currentAcctLabel})` : "Account Number",
         value: "",
         required: !existing,
         hint: existing ? "Leave blank to keep existing encrypted account number." : "Encrypted with AES-256-GCM before storage.",
@@ -680,6 +703,7 @@ function renderCustomerDetail(container, customerId, state, navigate) {
   const ipoApps = state.ipoApplications.filter((a) => a.customerId === customer.id);
   const fds = state.fixedDeposits.filter((f) => f.customerId === customer.id);
   const mfs = state.mutualFunds.filter((m) => m.customerId === customer.id);
+  const custPasswords = (state.passwords || []).filter((p) => p.customerId === customer.id);
 
   const totalTradingBal = tradings.reduce((sum, t) => sum + Number(t.currentBalance || 0), 0);
   const totalIpoApplied = ipoApps.reduce((sum, a) => sum + Number(a.appliedAmount || 0), 0);
@@ -698,6 +722,15 @@ function renderCustomerDetail(container, customerId, state, navigate) {
   const tabContent = el("div", { class: "tab-panel-body" });
 
   function renderSensitiveFieldRow(label, maskedVal, encBlob, auditFieldLabel) {
+    if (isVaultUnlocked() && encBlob) {
+      return el(
+        "div",
+        { class: "detail-row" },
+        el("dt", {}, label),
+        el("dd", { class: "detail-mono-group" }, createVaultTextNode(encBlob, maskedVal || "Not provided", "code"))
+      );
+    }
+
     const cacheKey = `${customer.id}:${auditFieldLabel}`;
     const isRevealedInitially = isVaultUnlocked() && revealedSecretCache.has(cacheKey);
     const valSpan = el("code", {}, isRevealedInitially ? revealedSecretCache.get(cacheKey) : maskedVal || "Not provided");
@@ -709,19 +742,12 @@ function renderCustomerDetail(container, customerId, state, navigate) {
             type: "button",
             class: "btn btn-ghost btn-sm",
             onClick: async () => {
-              if (revealedSecretCache.has(cacheKey)) {
-                revealedSecretCache.delete(cacheKey);
-                valSpan.textContent = maskedVal || "Not provided";
-                revealBtn.replaceChildren(createIcon("eye", 14), "Reveal");
-                return;
-              }
               const unlocked = await ensureVaultUnlocked();
               if (!unlocked) return;
               try {
                 const plain = await decryptSensitiveValue(encBlob);
                 revealedSecretCache.set(cacheKey, plain);
-                valSpan.textContent = plain;
-                revealBtn.replaceChildren(createIcon("eye-off", 14), "Mask");
+                renderCustomerDetail(container, customerId, state, navigate);
                 await recordAuditEvent({
                   action: "SENSITIVE_ID_REVEALED",
                   entityType: "customer",
@@ -733,8 +759,8 @@ function renderCustomerDetail(container, customerId, state, navigate) {
               }
             }
           },
-          createIcon(isRevealedInitially ? "eye-off" : "eye", 14),
-          isRevealedInitially ? "Mask" : "Reveal"
+          createIcon("lock-open", 14),
+          "Unlock & Reveal"
         )
       : null;
 
@@ -820,40 +846,22 @@ function renderCustomerDetail(container, customerId, state, navigate) {
                 key: "accountNumberMasked",
                 label: "Account No.",
                 render: (r) => {
-                  const cacheKey = `bank:${r.id}`;
-                  const isRevealed = isVaultUnlocked() && revealedSecretCache.has(cacheKey);
-                  const codeEl = el("code", {}, isRevealed ? revealedSecretCache.get(cacheKey) : r.accountNumberMasked);
+                  if (isVaultUnlocked() && r.accountNumberEnc) {
+                    return createVaultTextNode(r.accountNumberEnc, r.accountNumberMasked, "code");
+                  }
+                  const codeEl = el("code", {}, r.accountNumberMasked);
                   const btn = el(
                     "button",
                     {
                       type: "button",
                       class: "btn btn-ghost btn-sm",
                       onClick: async () => {
-                        if (revealedSecretCache.has(cacheKey)) {
-                          revealedSecretCache.delete(cacheKey);
-                          codeEl.textContent = r.accountNumberMasked;
-                          btn.textContent = "Reveal";
-                          return;
-                        }
                         const ok = await ensureVaultUnlocked();
                         if (!ok) return;
-                        try {
-                          const plain = await decryptSensitiveValue(r.accountNumberEnc);
-                          revealedSecretCache.set(cacheKey, plain);
-                          codeEl.textContent = plain;
-                          btn.textContent = "Hide";
-                          await recordAuditEvent({
-                            action: "BANK_ACCOUNT_REVEALED",
-                            entityType: "bankAccount",
-                            entityId: r.id,
-                            summary: `Revealed bank account number ${r.bankAccountCode}.`
-                          });
-                        } catch (err) {
-                          alert(err?.message || "Decryption failed.");
-                        }
+                        renderCustomerDetail(container, customerId, state, navigate);
                       }
                     },
-                    isRevealed ? "Hide" : "Reveal"
+                    "Unlock"
                   );
                   return el("span", { class: "detail-mono-group" }, codeEl, btn);
                 }
@@ -962,7 +970,7 @@ function renderCustomerDetail(container, customerId, state, navigate) {
               { key: "cardCode", label: "ID", render: (r) => el("code", {}, r.cardCode) },
               { key: "cardName", label: "Card Name" },
               { key: "issuerBank", label: "Issuer Bank" },
-              { key: "lastFourDigits", label: "Card No.", render: (r) => el("code", {}, `•••• •••• •••• ${r.lastFourDigits}`) },
+              { key: "lastFourDigits", label: "Card No.", render: (r) => el("code", {}, isVaultUnlocked() ? `Ending ${r.lastFourDigits}` : `•••• •••• •••• ${r.lastFourDigits}`) },
               { key: "expiry", label: "Expiry", sortable: false, render: (r) => `${String(r.expiryMonth).padStart(2, "0")}/${r.expiryYear}` },
               { key: "cardNetwork", label: "Network" },
               { key: "cardType", label: "Type" },
@@ -976,6 +984,37 @@ function renderCustomerDetail(container, customerId, state, navigate) {
           })
         )
       );
+      return;
+    }
+
+    if (tab === "passwords") {
+      tabContent.append(
+        el(
+          "div",
+          { class: "dash-card" },
+          el(
+            "div",
+            { class: "card-head" },
+            el(
+              "div",
+              {},
+              el("h2", {}, `Platform Passwords (${custPasswords.length})`),
+              el("p", { class: "card-intro" }, isVaultUnlocked() ? "Vault unlocked — full credentials displayed in plain text." : "Unlock Encryption Vault to view decrypted passwords.")
+            ),
+            el(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-primary btn-sm",
+                onClick: () => openPasswordModal(state, customer.id)
+              },
+              createIcon("plus", 15),
+              "Add Password"
+            )
+          ),
+          buildPasswordsTable(custPasswords, state, { showCustomerColumn: false })
+        )
+      );
     }
   }
 
@@ -983,7 +1022,8 @@ function renderCustomerDetail(container, customerId, state, navigate) {
     ["overview", "Overview & KYC"],
     ["banks", `Bank Accounts (${banks.length})`],
     ["trading", `Trading Accounts (${tradings.length})`],
-    ["cards", `Cards (${cards.length})`]
+    ["cards", `Cards (${cards.length})`],
+    ["passwords", `Passwords (${custPasswords.length})`]
   ];
 
   const tabBar = el(
@@ -1071,15 +1111,20 @@ export function renderCustomersView(container, state, navigate, customerId = nul
   const tableHost = el("div");
 
   function renderTable() {
+    const unlocked = isVaultUnlocked();
     const q = searchTerm.trim().toLowerCase();
     const filtered = state.customers.filter((c) => {
       if (statusFilter !== "all" && c.status !== statusFilter) return false;
       if (!q) return true;
+      const panPlain = unlocked && c.panEnc ? (getCachedDecryptedValue(c.panEnc) || "") : "";
+      const aadhaarPlain = unlocked && c.aadhaarEnc ? (getCachedDecryptedValue(c.aadhaarEnc) || "") : "";
       return (
         String(c.fullName || "").toLowerCase().includes(q) ||
         String(c.displayName || "").toLowerCase().includes(q) ||
         String(c.customerCode || "").toLowerCase().includes(q) ||
         String(c.panMasked || "").toLowerCase().includes(q) ||
+        panPlain.toLowerCase().includes(q) ||
+        aadhaarPlain.toLowerCase().includes(q) ||
         String(c.mobile || "").toLowerCase().includes(q) ||
         String(c.email || "").toLowerCase().includes(q)
       );
@@ -1120,8 +1165,22 @@ export function renderCustomersView(container, state, navigate, customerId = nul
                 el("span", { class: "table-subtext" }, r.fullName)
               )
           },
-          { key: "panMasked", label: "Masked PAN", render: (r) => el("code", {}, r.panMasked || "—") },
-          { key: "aadhaarMasked", label: "Masked Aadhaar", render: (r) => el("code", {}, r.aadhaarMasked || "—") },
+          {
+            key: "panMasked",
+            label: unlocked ? "PAN" : "Masked PAN",
+            render: (r) =>
+              unlocked && r.panEnc
+                ? createVaultTextNode(r.panEnc, r.panMasked || "—", "code")
+                : el("code", {}, r.panMasked || "—")
+          },
+          {
+            key: "aadhaarMasked",
+            label: unlocked ? "Aadhaar" : "Masked Aadhaar",
+            render: (r) =>
+              unlocked && r.aadhaarEnc
+                ? createVaultTextNode(r.aadhaarEnc, r.aadhaarMasked || "—", "code")
+                : el("code", {}, r.aadhaarMasked || "—")
+          },
           { key: "mobile", label: "Mobile" },
           {
             key: "linked",
@@ -1189,7 +1248,9 @@ export function renderCustomersView(container, state, navigate, customerId = nul
   const searchInput = el("input", {
     type: "search",
     id: "cust-search-input",
-    placeholder: "Search by name, CUST ID, masked PAN, or mobile…",
+    placeholder: isVaultUnlocked()
+      ? "Search by name, CUST ID, PAN, Aadhaar, or mobile…"
+      : "Search by name, CUST ID, masked PAN, or mobile…",
     value: searchTerm,
     onInput: (e) => {
       searchTerm = e.target.value;

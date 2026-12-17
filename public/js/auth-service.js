@@ -6,6 +6,7 @@
 
 import {
   GoogleAuthProvider,
+  applyActionCode,
   browserLocalPersistence,
   browserSessionPersistence,
   createUserWithEmailAndPassword,
@@ -128,6 +129,154 @@ export async function refreshCurrentSession() {
   await auth.currentUser.reload();
   await auth.currentUser.getIdToken(true);
   return auth.currentUser;
+}
+
+const VAULT_EMAIL_CHALLENGE_KEY = "equitty_vault_email_challenge";
+const VAULT_EMAIL_VERIFIED_KEY = "equitty_vault_email_verified";
+const VAULT_EMAIL_VERIFY_TTL_MS = 15 * 60 * 1000;
+
+function readStorageJson(key) {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStorageJson(key, value) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage restriction
+  }
+}
+
+function removeStorageKey(key) {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage restriction
+  }
+}
+
+function createChallengeNonce() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function isVaultEmailChangeVerified(uid) {
+  if (!uid) return false;
+  const record = readStorageJson(VAULT_EMAIL_VERIFIED_KEY);
+  if (!record || record.uid !== uid) return false;
+  if (Date.now() - Number(record.verifiedAt || 0) > VAULT_EMAIL_VERIFY_TTL_MS) {
+    removeStorageKey(VAULT_EMAIL_VERIFIED_KEY);
+    return false;
+  }
+  return true;
+}
+
+export function getPendingVaultEmailChallenge(uid) {
+  if (!uid) return null;
+  const challenge = readStorageJson(VAULT_EMAIL_CHALLENGE_KEY);
+  if (!challenge || challenge.uid !== uid) return null;
+  if (Date.now() - Number(challenge.sentAt || 0) > VAULT_EMAIL_VERIFY_TTL_MS * 2) {
+    removeStorageKey(VAULT_EMAIL_CHALLENGE_KEY);
+    return null;
+  }
+  return challenge;
+}
+
+export function clearVaultEmailChangeVerification() {
+  removeStorageKey(VAULT_EMAIL_CHALLENGE_KEY);
+  removeStorageKey(VAULT_EMAIL_VERIFIED_KEY);
+}
+
+export function markVaultEmailVerified(uid) {
+  if (!uid) return;
+  writeStorageJson(VAULT_EMAIL_VERIFIED_KEY, { uid, verifiedAt: Date.now() });
+  removeStorageKey(VAULT_EMAIL_CHALLENGE_KEY);
+}
+
+export async function sendVaultChangeVerificationEmail() {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error("A signed-in account with an email address is required.");
+  }
+
+  const challengeId = createChallengeNonce();
+  const continueUrl = `${window.location.origin}/settings?vaultVerify=${encodeURIComponent(challengeId)}`;
+
+  writeStorageJson(VAULT_EMAIL_CHALLENGE_KEY, {
+    uid: user.uid,
+    email: user.email,
+    challengeId,
+    wasInitiallyVerified: Boolean(user.emailVerified),
+    sentAt: Date.now()
+  });
+  removeStorageKey(VAULT_EMAIL_VERIFIED_KEY);
+
+  await sendEmailVerification(user, {
+    url: continueUrl,
+    handleCodeInApp: true
+  });
+
+  return { email: user.email, challengeId };
+}
+
+export async function checkVaultEmailVerificationStatus() {
+  const user = auth.currentUser;
+  if (!user) return false;
+  if (isVaultEmailChangeVerified(user.uid)) return true;
+
+  const challenge = getPendingVaultEmailChallenge(user.uid);
+  const refreshed = await refreshCurrentSession();
+  if (challenge && !challenge.wasInitiallyVerified && refreshed?.emailVerified) {
+    markVaultEmailVerified(user.uid);
+    return true;
+  }
+  return isVaultEmailChangeVerified(user.uid);
+}
+
+export async function consumeVaultEmailActionFromUrl(user) {
+  if (!user?.uid) return { handled: false, verified: false };
+  const params = new URLSearchParams(window.location.search || "");
+  const mode = params.get("mode");
+  const oobCode = params.get("oobCode");
+  const vaultVerify = params.get("vaultVerify");
+
+  if (!oobCode && !vaultVerify) {
+    return { handled: false, verified: false };
+  }
+
+  let verified = false;
+  let errorMessage = "";
+
+  try {
+    if (mode === "verifyEmail" && oobCode) {
+      await applyActionCode(auth, oobCode);
+      await refreshCurrentSession();
+      markVaultEmailVerified(user.uid);
+      verified = true;
+    } else if (vaultVerify) {
+      const challenge = getPendingVaultEmailChallenge(user.uid);
+      await refreshCurrentSession();
+      if (challenge && challenge.challengeId === vaultVerify && auth.currentUser?.emailVerified) {
+        markVaultEmailVerified(user.uid);
+        verified = true;
+      }
+    }
+  } catch (err) {
+    errorMessage = err?.message || "Verification link is invalid or expired. Please send a new verification email.";
+  }
+
+  // Strip one-time auth query parameters from the URL
+  if (window.history?.replaceState) {
+    window.history.replaceState({ path: "/settings" }, "", "/settings");
+  }
+
+  return { handled: true, verified, errorMessage };
 }
 
 export async function logoutUser() {

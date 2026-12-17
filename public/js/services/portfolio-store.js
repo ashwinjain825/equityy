@@ -6,7 +6,9 @@
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
+  getDoc,
   getDocs,
   onSnapshot,
   orderBy,
@@ -23,9 +25,11 @@ import { isAdminUser } from "/js/auth-service.js";
 import { recordAuditEvent } from "/js/services/audit-service.js";
 import {
   encryptSensitiveValue,
+  isVaultUnlocked,
   maskAadhaar,
   maskBankAccount,
-  maskPan
+  maskPan,
+  warmVaultCacheForState
 } from "/js/services/crypto-vault.js";
 import {
   calculateAgeFromDob,
@@ -73,6 +77,7 @@ const initialState = () => ({
   tradingLedger: [],
   fixedDeposits: [],
   mutualFunds: [],
+  passwords: [],
   auditLogs: [],
   adminDirectory: [],
   preferences: {
@@ -134,6 +139,7 @@ export function startPortfolioSubscriptions(uid, onError) {
     ["tradingLedger", "createdAt", "desc"],
     ["fixedDeposits", "maturityDate", "asc"],
     ["mutualFunds", "investmentDate", "desc"],
+    ["passwords", "createdAt", "desc"],
     ["auditLogs", "createdAt", "desc"]
   ];
 
@@ -162,6 +168,13 @@ export function startPortfolioSubscriptions(uid, onError) {
           storeState.loaded = true;
         }
         emitStore();
+        if (isVaultUnlocked() && ["customers", "bankAccounts", "passwords"].includes(name)) {
+          warmVaultCacheForState(storeState)
+            .then((changed) => {
+              if (changed) emitStore();
+            })
+            .catch(() => {});
+        }
       },
       (err) => {
         if (onError) onError(err);
@@ -340,7 +353,8 @@ export function getCustomerLinkedCounts(customerId) {
     ipoApplications: s.ipoApplications.filter((x) => x.customerId === customerId).length,
     ipoTransactions: s.ipoTransactions.filter((x) => x.customerId === customerId).length,
     fixedDeposits: s.fixedDeposits.filter((x) => x.customerId === customerId).length,
-    mutualFunds: s.mutualFunds.filter((x) => x.customerId === customerId).length
+    mutualFunds: s.mutualFunds.filter((x) => x.customerId === customerId).length,
+    passwords: s.passwords.filter((x) => x.customerId === customerId).length
   };
 }
 
@@ -365,7 +379,8 @@ export async function deleteCustomerSafely(customer, { cascade = false } = {}) {
       "ipoTransactions",
       "ipoRefunds",
       "fixedDeposits",
-      "mutualFunds"
+      "mutualFunds",
+      "passwords"
     ];
     for (const colName of linkedCollections) {
       for (const item of storeState[colName]) {
@@ -642,6 +657,155 @@ export async function postTradingLedgerEntry(input) {
   return { ledgerId: ledgerRef.id, balanceAfter: finalBalance };
 }
 
+function getCreatedAtMillis(docData) {
+  const ts = docData?.createdAt;
+  if (ts && typeof ts.toMillis === "function") return ts.toMillis();
+  if (ts && typeof ts.seconds === "number") return ts.seconds * 1000 + Math.floor((ts.nanoseconds || 0) / 1e6);
+  return 0;
+}
+
+async function recomputeTradingAccountLedger(uid, tradingAccountId) {
+  if (!tradingAccountId) return 0;
+  const acctRef = doc(db, "users", uid, "tradingAccounts", tradingAccountId);
+  const acctSnap = await getDoc(acctRef);
+  if (!acctSnap.exists()) return 0;
+
+  const snap = await getDocs(
+    query(collection(db, "users", uid, "tradingLedger"), where("tradingAccountId", "==", tradingAccountId))
+  );
+  const entries = snap.docs
+    .map((d) => ({ id: d.id, ref: d.ref, ...d.data() }))
+    .sort((a, b) => {
+      const aOpen = a.transactionType === "Opening Balance" ? 0 : 1;
+      const bOpen = b.transactionType === "Opening Balance" ? 0 : 1;
+      if (aOpen !== bOpen) return aOpen - bOpen;
+      const dateCmp = String(a.date || "").localeCompare(String(b.date || ""));
+      if (dateCmp !== 0) return dateCmp;
+      return getCreatedAtMillis(a) - getCreatedAtMillis(b);
+    });
+
+  let running = 0;
+  const pendingUpdates = [];
+  for (const entry of entries) {
+    running = roundCurrency(running + Number(entry.creditAmount || 0) - Number(entry.debitAmount || 0));
+    if (roundCurrency(entry.balanceAfter) !== running) {
+      pendingUpdates.push({ ref: entry.ref, balanceAfter: running });
+    }
+  }
+
+  const CHUNK = 400;
+  for (let i = 0; i < pendingUpdates.length; i += CHUNK) {
+    const batch = writeBatch(db);
+    for (const item of pendingUpdates.slice(i, i + CHUNK)) {
+      batch.update(item.ref, { balanceAfter: item.balanceAfter });
+    }
+    await batch.commit();
+  }
+
+  await updateDoc(acctRef, {
+    currentBalance: running,
+    updatedAt: serverTimestamp()
+  });
+
+  return running;
+}
+
+export async function updateTradingLedgerEntry(existing, input) {
+  const uid = requireOwnerUid();
+  if (!existing?.id) throw new Error("Ledger entry not found.");
+  const tradingAccount = storeState.tradingAccounts.find((t) => t.id === input.tradingAccountId);
+  if (!tradingAccount) throw new Error("Select a valid trading account.");
+
+  const transactionType = String(input.transactionType || existing.transactionType || "");
+  const debitAmount = roundCurrency(input.debitAmount || 0);
+  const creditAmount = roundCurrency(input.creditAmount || 0);
+  const referenceNumber = String(input.referenceNumber || "").trim();
+  const adjustmentReason = String(input.adjustmentReason || "").trim();
+  const description = String(input.description || "").trim();
+  const date = String(input.date || existing.date || new Date().toISOString().split("T")[0]).trim();
+
+  if (transactionType === "Opening Balance") {
+    if (debitAmount > 0 || creditAmount < 0) {
+      throw new Error("Opening balance cannot be negative.");
+    }
+  } else if (debitAmount < 0 || creditAmount < 0 || (debitAmount === 0 && creditAmount === 0)) {
+    throw new Error("Enter either a positive debit or credit amount.");
+  }
+  if (debitAmount > 0 && creditAmount > 0) {
+    throw new Error("A single ledger entry cannot have both debit and credit amounts.");
+  }
+  if (transactionType === "Manual Adjustment" && adjustmentReason.length < 5) {
+    throw new Error("Manual adjustments require a clear audit reason (at least 5 characters).");
+  }
+
+  if (referenceNumber) {
+    const dupSnap = await getDocs(
+      query(
+        collection(db, "users", uid, "tradingLedger"),
+        where("tradingAccountId", "==", tradingAccount.id),
+        where("referenceNumber", "==", referenceNumber)
+      )
+    );
+    const conflict = dupSnap.docs.find((d) => d.id !== existing.id);
+    if (conflict) {
+      throw new Error(`Duplicate reference number "${referenceNumber}" already exists for this trading account.`);
+    }
+  }
+
+  await updateDoc(doc(db, "users", uid, "tradingLedger", existing.id), {
+    date,
+    tradingAccountId: tradingAccount.id,
+    tradingAccountLabel: `${tradingAccount.brokerName} (${tradingAccount.tradingCode})`,
+    customerId: tradingAccount.customerId,
+    customerName: tradingAccount.customerName,
+    transactionType,
+    debitAmount,
+    creditAmount,
+    description,
+    referenceNumber,
+    linkedIpoId: String(input.linkedIpoId ?? existing.linkedIpoId ?? ""),
+    adjustmentReason
+  });
+
+  if (existing.tradingAccountId && existing.tradingAccountId !== tradingAccount.id) {
+    await recomputeTradingAccountLedger(uid, existing.tradingAccountId);
+  }
+  await recomputeTradingAccountLedger(uid, tradingAccount.id);
+
+  await recordAuditEvent({
+    action: "LEDGER_ENTRY_UPDATED",
+    entityType: "tradingLedger",
+    entityId: existing.id,
+    summary: `Updated ledger entry ${existing.ledgerCode} on ${tradingAccount.tradingAccountCode}.`
+  });
+}
+
+export async function deleteTradingLedgerEntry(entry) {
+  const uid = requireOwnerUid();
+  if (!entry?.id) throw new Error("Ledger entry not found.");
+
+  await deleteDoc(doc(db, "users", uid, "tradingLedger", entry.id));
+
+  if (entry.linkedTransactionId) {
+    const txRef = doc(db, "users", uid, "ipoTransactions", entry.linkedTransactionId);
+    const txSnap = await getDoc(txRef).catch(() => null);
+    if (txSnap?.exists()) {
+      await updateDoc(txRef, { postToLedger: false, updatedAt: serverTimestamp() });
+    }
+  }
+
+  if (entry.tradingAccountId) {
+    await recomputeTradingAccountLedger(uid, entry.tradingAccountId);
+  }
+
+  await recordAuditEvent({
+    action: "LEDGER_ENTRY_DELETED",
+    entityType: "tradingLedger",
+    entityId: entry.id,
+    summary: `Deleted ledger entry ${entry.ledgerCode} (${entry.transactionType}).`
+  });
+}
+
 // ---------- Debit & Credit Cards (PCI-Compliant Metadata Only) ----------
 
 export async function saveCardMetadata(input, existing = null) {
@@ -806,7 +970,7 @@ export function computeSuggestedBrokerage(grossAmount) {
   return roundCurrency(prefs.defaultBrokerageValue || 0);
 }
 
-export async function saveIpoTransaction(input) {
+export async function saveIpoTransaction(input, existing = null) {
   const uid = requireOwnerUid();
   const customer = storeState.customers.find((c) => c.id === input.customerId);
   const ipo = storeState.ipos.find((i) => i.id === input.ipoId);
@@ -834,6 +998,90 @@ export async function saveIpoTransaction(input) {
   const postToLedger = Boolean(input.postToLedger) && settlementStatus === "Settled";
   const transactionDate = String(input.transactionDate || new Date().toISOString().split("T")[0]);
   const remarks = String(input.remarks || "").trim();
+
+  if (existing?.id) {
+    const txPayload = {
+      ownerUid: uid,
+      txCode: existing.txCode,
+      customerId: customer.id,
+      customerName: customer.displayName,
+      ipoId: ipo.id,
+      ipoName: ipo.ipoName,
+      tradingAccountId: trading.id,
+      tradingAccountLabel: `${trading.brokerName} (${trading.tradingCode})`,
+      transactionType,
+      transactionDate,
+      quantity,
+      pricePerShare,
+      grossAmount,
+      brokerage,
+      otherCharges,
+      netAmount,
+      settlementStatus,
+      postToLedger,
+      remarks,
+      updatedAt: serverTimestamp()
+    };
+
+    await updateDoc(doc(db, "users", uid, "ipoTransactions", existing.id), txPayload);
+
+    const linkedSnap = await getDocs(
+      query(collection(db, "users", uid, "tradingLedger"), where("linkedTransactionId", "==", existing.id))
+    );
+    const debitAmount = transactionType === "Buy" ? netAmount : 0;
+    const creditAmount = transactionType === "Sell" ? netAmount : 0;
+    const ledgerPatch = {
+      date: transactionDate,
+      tradingAccountId: trading.id,
+      tradingAccountLabel: `${trading.brokerName} (${trading.tradingCode})`,
+      customerId: customer.id,
+      customerName: customer.displayName,
+      transactionType: transactionType === "Buy" ? "IPO Purchase" : "Share Sale Proceeds",
+      debitAmount,
+      creditAmount,
+      description: `${ipo.ipoName} (${transactionType} ${quantity} @ ${pricePerShare})`,
+      referenceNumber: existing.txCode,
+      linkedIpoId: ipo.id
+    };
+
+    if (postToLedger) {
+      if (!linkedSnap.empty) {
+        await updateDoc(linkedSnap.docs[0].ref, ledgerPatch);
+        for (const extra of linkedSnap.docs.slice(1)) {
+          await deleteDoc(extra.ref);
+        }
+      } else {
+        await addDoc(collection(db, "users", uid, "tradingLedger"), {
+          ownerUid: uid,
+          ledgerCode: generateCode("LDG"),
+          ...ledgerPatch,
+          balanceAfter: 0,
+          linkedTransactionId: existing.id,
+          adjustmentReason: "",
+          createdAt: serverTimestamp()
+        });
+      }
+    } else {
+      for (const d of linkedSnap.docs) {
+        await deleteDoc(d.ref);
+      }
+    }
+
+    if (existing.tradingAccountId && existing.tradingAccountId !== trading.id) {
+      await recomputeTradingAccountLedger(uid, existing.tradingAccountId);
+    }
+    if (postToLedger || !linkedSnap.empty) {
+      await recomputeTradingAccountLedger(uid, trading.id);
+    }
+
+    await recordAuditEvent({
+      action: "IPO_TRANSACTION_UPDATED",
+      entityType: "ipoTransaction",
+      entityId: existing.id,
+      summary: `Updated IPO trade ${existing.txCode} (${ipo.ipoName}).`
+    });
+    return existing.id;
+  }
 
   const txRef = doc(collection(db, "users", uid, "ipoTransactions"));
   const txCode = generateCode("ITX");
@@ -921,6 +1169,31 @@ export async function saveIpoTransaction(input) {
   }
 
   return txRef.id;
+}
+
+export async function deleteIpoTransaction(tx) {
+  const uid = requireOwnerUid();
+  if (!tx?.id) throw new Error("Transaction not found.");
+
+  await deleteDoc(doc(db, "users", uid, "ipoTransactions", tx.id));
+
+  const linkedSnap = await getDocs(
+    query(collection(db, "users", uid, "tradingLedger"), where("linkedTransactionId", "==", tx.id))
+  );
+  for (const d of linkedSnap.docs) {
+    await deleteDoc(d.ref);
+  }
+
+  if ((tx.postToLedger || !linkedSnap.empty) && tx.tradingAccountId) {
+    await recomputeTradingAccountLedger(uid, tx.tradingAccountId);
+  }
+
+  await recordAuditEvent({
+    action: "IPO_TRANSACTION_DELETED",
+    entityType: "ipoTransaction",
+    entityId: tx.id,
+    summary: `Deleted IPO trade ${tx.txCode} (${tx.ipoName}).`
+  });
 }
 
 export function calculateIpoPositionMetrics(transactions) {
@@ -1055,6 +1328,18 @@ export async function saveIpoRefund(input, existing = null) {
     createdAt: serverTimestamp()
   });
   return ref.id;
+}
+
+export async function deleteIpoRefund(refund) {
+  const uid = requireOwnerUid();
+  if (!refund?.id) throw new Error("Refund record not found.");
+  await deleteDoc(doc(db, "users", uid, "ipoRefunds", refund.id));
+  await recordAuditEvent({
+    action: "IPO_REFUND_DELETED",
+    entityType: "ipoRefund",
+    entityId: refund.id,
+    summary: `Deleted IPO refund for ${refund.ipoName} (${refund.applicationNumber}).`
+  });
 }
 
 // ---------- Fixed Deposits ----------
@@ -1221,5 +1506,111 @@ export async function saveBrokeragePreferences(input) {
     defaultBrokerageValue,
     defaultOtherChargesRate,
     updatedAt: serverTimestamp()
+  });
+}
+
+// ---------- Customer Platform Passwords ----------
+
+const PASSWORD_CATEGORIES = [
+  "Broker / Trading",
+  "Banking",
+  "Demat / Depository",
+  "Mutual Fund",
+  "Government / Tax",
+  "Email",
+  "Other"
+];
+
+export async function savePasswordEntry(input, existing = null) {
+  const uid = requireOwnerUid();
+  const customer = storeState.customers.find((c) => c.id === input.customerId);
+  if (!customer) throw new Error("Select a valid customer.");
+
+  const platformName = String(input.platformName || "").trim();
+  const platformCategory = PASSWORD_CATEGORIES.includes(input.platformCategory)
+    ? input.platformCategory
+    : "Other";
+  const loginUrl = String(input.loginUrl || "").trim();
+  const username = String(input.username || "").trim();
+  const notes = String(input.notes || "").trim();
+
+  if (!platformName || platformName.length > 100) {
+    throw new Error("Platform name must be between 1 and 100 characters.");
+  }
+  if (!username || username.length > 150) {
+    throw new Error("Username / Login ID must be between 1 and 150 characters.");
+  }
+  if (loginUrl && !/^https?:\/\/.+/i.test(loginUrl)) {
+    throw new Error("Login URL must start with https:// or http://.");
+  }
+
+  const rawPassword = String(input.password || "").trim();
+  let passwordEnc = existing?.passwordEnc || null;
+  if (rawPassword) {
+    if (rawPassword.length > 200) {
+      throw new Error("Password must be 200 characters or fewer.");
+    }
+    passwordEnc = await encryptSensitiveValue(rawPassword);
+  }
+  if (!passwordEnc) {
+    throw new Error("Password is required.");
+  }
+
+  const rawTpin = String(input.tpin || "").trim();
+  let tpinEnc = null;
+  if (rawTpin) {
+    if (rawTpin.length > 100) {
+      throw new Error("PIN / TPIN must be 100 characters or fewer.");
+    }
+    tpinEnc = await encryptSensitiveValue(rawTpin);
+  }
+
+  const payload = {
+    ownerUid: uid,
+    customerId: customer.id,
+    customerName: customer.displayName,
+    platformName,
+    platformCategory,
+    loginUrl,
+    username,
+    passwordEnc,
+    tpinEnc,
+    notes,
+    updatedAt: serverTimestamp()
+  };
+
+  if (existing?.id) {
+    await updateDoc(doc(db, "users", uid, "passwords", existing.id), payload);
+    await recordAuditEvent({
+      action: "PASSWORD_UPDATED",
+      entityType: "password",
+      entityId: existing.id,
+      summary: `Updated ${platformName} credentials for ${customer.displayName}.`
+    });
+    return existing.id;
+  }
+
+  const ref = await addDoc(collection(db, "users", uid, "passwords"), {
+    ...payload,
+    createdAt: serverTimestamp()
+  });
+  await recordAuditEvent({
+    action: "PASSWORD_CREATED",
+    entityType: "password",
+    entityId: ref.id,
+    summary: `Saved ${platformName} credentials for ${customer.displayName}.`
+  });
+  return ref.id;
+}
+
+export async function deletePasswordEntry(entry) {
+  const uid = requireOwnerUid();
+  if (!entry?.id) throw new Error("Password entry not found.");
+  await deleteDoc(doc(db, "users", uid, "passwords", entry.id));
+  await recordAuditEvent({
+    action: "PASSWORD_DELETED",
+    entityType: "password",
+    entityId: entry.id,
+    summary: `Deleted ${entry.platformName} credentials for ${entry.customerName}.`
   });
 }

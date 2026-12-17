@@ -1844,6 +1844,15 @@
     text-decoration: underline;
   }
 
+  .table-external-link {
+    color: var(--color-secondary);
+    text-decoration: none;
+  }
+
+  .table-external-link:hover {
+    text-decoration: underline;
+  }
+
   .table-subtext {
     font-size: 0.76rem;
     color: var(--color-text-muted);

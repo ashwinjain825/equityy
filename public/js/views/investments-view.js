@@ -11,6 +11,7 @@ import {
   saveMutualFund
 } from "/js/services/portfolio-store.js";
 import {
+  createBankAccountDisplayNode,
   createDataTable,
   createField,
   createPageHeader,
@@ -19,6 +20,7 @@ import {
   formatInr,
   formatNumber,
   formatShortDate,
+  getBankOptionLabel,
   getToneForStatus,
   openModalDialog,
   statusBadge
@@ -56,7 +58,7 @@ function openFdModal(state, existing = null) {
       function populateBanks(cid) {
         const list = state.bankAccounts.filter((b) => b.customerId === cid && (b.status !== "archived" || b.id === existing?.bankAccountId));
         const options = list.length
-          ? list.map((b) => el("option", { value: b.id, selected: b.id === existing?.bankAccountId }, `${b.bankName} (${b.accountNumberMasked})`))
+          ? list.map((b) => el("option", { value: b.id, selected: b.id === existing?.bankAccountId }, getBankOptionLabel(b)))
           : [el("option", { value: "" }, "No bank accounts for customer")];
         bankSelect.replaceChildren(...options);
       }
@@ -205,7 +207,7 @@ export function renderFixedDepositsView(container, state) {
         columns: [
           { key: "fdNumber", label: "FD No.", render: (r) => el("code", {}, r.fdNumber) },
           { key: "customerName", label: "Customer" },
-          { key: "bankAccountLabel", label: "Bank Account" },
+          { key: "bankAccountLabel", label: "Bank Account", render: (r) => createBankAccountDisplayNode(r.bankAccountId, r.bankAccountLabel, state.bankAccounts) },
           { key: "principalAmount", label: "Principal", type: "number", align: "right", render: (r) => formatInr(r.principalAmount) },
           { key: "interestRate", label: "Rate", type: "number", align: "right", render: (r) => `${r.interestRate}%` },
           { key: "expectedInterest", label: "Est. Interest", type: "number", align: "right", render: (r) => formatInr(r.expectedInterest) },

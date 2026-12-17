@@ -3,8 +3,25 @@
  */
 
 import { createIcon } from "/js/icons.js";
-import { getRememberMode, getSessionExpirationDate, isAdminUser, refreshCurrentSession, resendVerificationEmail } from "/js/auth-service.js";
-import { getVaultStatus, lockVault } from "/js/services/crypto-vault.js";
+import {
+  checkVaultEmailVerificationStatus,
+  clearVaultEmailChangeVerification,
+  getRememberMode,
+  getSessionExpirationDate,
+  isAdminUser,
+  isVaultEmailChangeVerified,
+  refreshCurrentSession,
+  resendVerificationEmail,
+  sendVaultChangeVerificationEmail
+} from "/js/auth-service.js";
+import { recordAuditEvent } from "/js/services/audit-service.js";
+import {
+  changeVaultPassphrase,
+  getVaultStatus,
+  isVaultUnlocked,
+  lockVault,
+  warmVaultCacheForState
+} from "/js/services/crypto-vault.js";
 import { saveBrokeragePreferences } from "/js/services/portfolio-store.js";
 import { formatCalendarDate, formatDateTime, renderAvatar } from "/js/ui.js";
 import {
@@ -14,10 +31,263 @@ import {
   el,
   ensureVaultUnlocked,
   formatShortDate,
+  openModalDialog,
   statusBadge
 } from "/js/views/components.js";
 
-export function renderSettingsView(container, state, user, profile, { onOpenEditProfile }) {
+function createToggleablePasswordInput({ id, name, placeholder, required = true, minlength = 8 }) {
+  const errId = `${id}-error`;
+  const input = el("input", {
+    type: "password",
+    id,
+    name: name || id,
+    minlength: String(minlength),
+    required,
+    autocomplete: "new-password",
+    placeholder,
+    "data-error": errId
+  });
+  const toggleBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "password-toggle",
+      "aria-pressed": "false",
+      "aria-label": "Show password",
+      onClick: () => {
+        const show = input.type === "password";
+        input.type = show ? "text" : "password";
+        toggleBtn.setAttribute("aria-pressed", String(show));
+        toggleBtn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+        toggleBtn.replaceChildren(createIcon(show ? "eye-off" : "eye", 16));
+      }
+    },
+    createIcon("eye", 16)
+  );
+  return { input, errId, wrap: el("div", { class: "password-wrap" }, input, toggleBtn) };
+}
+
+export function openEditVaultPasswordModal(user, state, onSuccess) {
+  openModalDialog({
+    title: "Edit Encryption Vault Password",
+    subtitle: `For security, verify your account email (${user.email}) before updating your vault password.`,
+    buildBody: ({ closeDialog, showError, clearError, bindFormValidation }) => {
+      const root = el("div", { class: "auth-form" });
+      let storageListener = null;
+
+      function cleanup() {
+        if (storageListener) {
+          window.removeEventListener("storage", storageListener);
+          storageListener = null;
+        }
+      }
+
+      const dialog = root.closest("dialog");
+      if (dialog) {
+        dialog.addEventListener("close", cleanup, { once: true });
+      }
+
+      function renderStep() {
+        clearError();
+        root.replaceChildren();
+        const verified = isVaultEmailChangeVerified(user.uid);
+
+        if (!verified) {
+          const statusMsg = el(
+            "p",
+            { class: "card-intro" },
+            `Click below to send a verification email to ${user.email}. Once you click the verification link in your email, you can set a new vault password.`
+          );
+          const sendBtn = el(
+            "button",
+            {
+              type: "button",
+              class: "btn btn-primary",
+              onClick: async () => {
+                clearError();
+                sendBtn.disabled = true;
+                sendBtn.textContent = "Sending…";
+                try {
+                  await sendVaultChangeVerificationEmail();
+                  statusMsg.textContent = `Verification email sent to ${user.email}. Open your inbox and click the link, then return here (or click Check Status).`;
+                  sendBtn.textContent = "Resend Verification Email";
+                } catch (err) {
+                  showError(err?.message || "Failed to send verification email.");
+                  sendBtn.textContent = "Send Verification Email";
+                } finally {
+                  sendBtn.disabled = false;
+                }
+              }
+            },
+            createIcon("mail", 15),
+            "Send Verification Email"
+          );
+
+          const checkBtn = el(
+            "button",
+            {
+              type: "button",
+              class: "btn btn-secondary",
+              onClick: async () => {
+                clearError();
+                checkBtn.disabled = true;
+                try {
+                  const ok = await checkVaultEmailVerificationStatus();
+                  if (ok) {
+                    renderStep();
+                  } else {
+                    showError("Email verification not detected yet. Click the link sent to your email and try again.");
+                  }
+                } catch (err) {
+                  showError(err?.message || "Could not verify email status.");
+                } finally {
+                  checkBtn.disabled = false;
+                }
+              }
+            },
+            createIcon("refresh-cw", 15),
+            "Check Status"
+          );
+
+          if (!storageListener) {
+            storageListener = (ev) => {
+              if (!root.isConnected) {
+                cleanup();
+                return;
+              }
+              if (ev.key === "equitty_vault_email_verified" && isVaultEmailChangeVerified(user.uid)) {
+                renderStep();
+              }
+            };
+            window.addEventListener("storage", storageListener);
+          }
+
+          root.append(
+            el("div", { class: "alert-banner", "data-tone": "info" }, createIcon("mail", 17), el("span", {}, `Verification required for ${user.email}`)),
+            statusMsg,
+            el(
+              "div",
+              { class: "modal-actions" },
+              el("button", { type: "button", class: "btn btn-secondary", onClick: () => { cleanup(); closeDialog("cancel"); } }, "Cancel"),
+              checkBtn,
+              sendBtn
+            )
+          );
+          return;
+        }
+
+        cleanup();
+        const unlocked = isVaultUnlocked();
+        const currentPass = !unlocked
+          ? createToggleablePasswordInput({
+              id: "vault-edit-current",
+              name: "currentPassphrase",
+              placeholder: "Enter your current vault password",
+              required: true
+            })
+          : null;
+        const newPass = createToggleablePasswordInput({
+          id: "vault-edit-new",
+          name: "newPassphrase",
+          placeholder: "At least 8 characters",
+          required: true
+        });
+        const confirmPass = createToggleablePasswordInput({
+          id: "vault-edit-confirm",
+          name: "confirmPassphrase",
+          placeholder: "Re-enter new vault password",
+          required: true
+        });
+
+        const submitBtn = el("button", { type: "submit", class: "btn btn-primary" }, "Update Vault Password");
+        const form = el(
+          "form",
+          { class: "auth-form", novalidate: true },
+          el(
+            "div",
+            { class: "alert-banner", "data-tone": "success" },
+            createIcon("check-circle", 17),
+            el("span", {}, unlocked ? "Email verified. Existing encrypted data will be re-encrypted automatically." : "Email verified. Enter your current and new vault password.")
+          ),
+          currentPass
+            ? el(
+                "div",
+                { class: "field" },
+                el("label", { for: "vault-edit-current" }, "Current Vault Password ", el("span", { class: "req" }, "*")),
+                currentPass.wrap,
+                el("span", { id: currentPass.errId, class: "field-error", hidden: true })
+              )
+            : null,
+          el(
+            "div",
+            { class: "field" },
+            el("label", { for: "vault-edit-new" }, "New Vault Password ", el("span", { class: "req" }, "*")),
+            newPass.wrap,
+            el("span", { id: newPass.errId, class: "field-error", hidden: true })
+          ),
+          el(
+            "div",
+            { class: "field" },
+            el("label", { for: "vault-edit-confirm" }, "Confirm New Vault Password ", el("span", { class: "req" }, "*")),
+            confirmPass.wrap,
+            el("span", { id: confirmPass.errId, class: "field-error", hidden: true })
+          ),
+          el(
+            "div",
+            { class: "modal-actions" },
+            el("button", { type: "button", class: "btn btn-secondary", onClick: () => closeDialog("cancel") }, "Cancel"),
+            submitBtn
+          )
+        );
+
+        const validate = bindFormValidation(form);
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          clearError();
+          if (!validate()) return;
+          if (newPass.input.value !== confirmPass.input.value) {
+            showError("New vault passwords do not match.");
+            return;
+          }
+          submitBtn.disabled = true;
+          submitBtn.textContent = "Re-encrypting Vault…";
+          try {
+            await changeVaultPassphrase(user.uid, {
+              currentPassphrase: currentPass ? currentPass.input.value : "",
+              newPassphrase: newPass.input.value
+            });
+            clearVaultEmailChangeVerification();
+            await warmVaultCacheForState(state).catch(() => {});
+            await recordAuditEvent({
+              action: "VAULT_PASSPHRASE_CHANGED",
+              entityType: "vault",
+              summary: "Updated Encryption Vault password after email verification and re-encrypted records."
+            });
+            closeDialog("updated");
+            if (onSuccess) onSuccess();
+          } catch (err) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "Update Vault Password";
+            showError(err?.message || "Failed to update vault password.");
+          }
+        });
+
+        root.append(form);
+      }
+
+      renderStep();
+      return root;
+    }
+  });
+}
+
+export function renderSettingsView(
+  container,
+  state,
+  user,
+  profile,
+  { onOpenEditProfile, vaultEmailVerifyResult = null, onConsumeVaultEmailResult = null }
+) {
   const vault = getVaultStatus();
   const feedback = el("div", { class: "alert-banner", role: "status", "aria-live": "polite", hidden: true });
 
@@ -28,6 +298,14 @@ export function renderSettingsView(container, state, user, profile, { onOpenEdit
       el("span", {}, msg)
     );
     feedback.hidden = false;
+  }
+
+  if (vaultEmailVerifyResult) {
+    if (vaultEmailVerifyResult.verified) {
+      showSettingsMsg("success", "Email verified. You can now set your new Encryption Vault password.");
+    } else if (vaultEmailVerifyResult.errorMessage) {
+      showSettingsMsg("error", vaultEmailVerifyResult.errorMessage);
+    }
   }
 
   const avatarEl = el("div", { class: "avatar-lg", "aria-hidden": "true" });
@@ -254,7 +532,31 @@ export function renderSettingsView(container, state, user, profile, { onOpenEdit
                 },
                 createIcon("lock-open", 15),
                 vault.configured ? "Unlock Vault" : "Initialize Vault"
+              ),
+          vault.configured
+            ? el(
+                "button",
+                {
+                  type: "button",
+                  class: "btn btn-secondary",
+                  onClick: () =>
+                    openEditVaultPasswordModal(user, state, () => {
+                      renderSettingsView(container, state, user, profile, { onOpenEditProfile });
+                      const banner = container.querySelector(".alert-banner");
+                      if (banner) {
+                        banner.dataset.tone = "success";
+                        banner.replaceChildren(
+                          createIcon("check-circle", 17),
+                          el("span", {}, "Vault password updated and all encrypted records re-encrypted.")
+                        );
+                        banner.hidden = false;
+                      }
+                    })
+                },
+                createIcon("key-round", 15),
+                "Edit Vault Password"
               )
+            : null
         )
       ),
       el(
@@ -283,4 +585,13 @@ export function renderSettingsView(container, state, user, profile, { onOpenEdit
       })
     )
   );
+
+  if (vaultEmailVerifyResult?.verified && vault.configured) {
+    if (onConsumeVaultEmailResult) onConsumeVaultEmailResult();
+    openEditVaultPasswordModal(user, state, () => {
+      renderSettingsView(container, state, user, profile, { onOpenEditProfile });
+    });
+  } else if (vaultEmailVerifyResult && onConsumeVaultEmailResult) {
+    onConsumeVaultEmailResult();
+  }
 }

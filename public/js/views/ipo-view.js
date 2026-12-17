@@ -8,12 +8,15 @@ import {
   calculateIpoPositionMetrics,
   computeApplicationPendingRefund,
   computeSuggestedBrokerage,
+  deleteIpoRefund,
+  deleteIpoTransaction,
   saveIpoApplication,
   saveIpoMaster,
   saveIpoRefund,
   saveIpoTransaction
 } from "/js/services/portfolio-store.js";
 import {
+  createBankAccountDisplayNode,
   createDataTable,
   createField,
   createPageHeader,
@@ -21,7 +24,9 @@ import {
   el,
   formatInr,
   formatShortDate,
+  getBankOptionLabel,
   getToneForStatus,
+  openConfirmDialog,
   openModalDialog,
   statusBadge
 } from "/js/views/components.js";
@@ -163,7 +168,7 @@ function openIpoApplicationModal(state, existing = null) {
       function populateCustomerAccounts(cid) {
         const custBanks = state.bankAccounts.filter((b) => b.customerId === cid && (b.status !== "archived" || b.id === existing?.bankAccountId));
         const bankOpts = custBanks.length
-          ? custBanks.map((b) => el("option", { value: b.id, selected: b.id === existing?.bankAccountId }, `${b.bankName} (${b.accountNumberMasked})`))
+          ? custBanks.map((b) => el("option", { value: b.id, selected: b.id === existing?.bankAccountId }, getBankOptionLabel(b)))
           : [el("option", { value: "" }, "No bank accounts for customer")];
         bankSelect.replaceChildren(...bankOpts);
 
@@ -252,18 +257,18 @@ function openIpoApplicationModal(state, existing = null) {
   });
 }
 
-function openIpoTransactionModal(state) {
+export function openIpoTransactionModal(state, existing = null) {
   openModalDialog({
-    title: "Record IPO Buy / Sell Transaction",
+    title: existing ? `Edit IPO Transaction · ${existing.txCode}` : "Record IPO Buy / Sell Transaction",
     subtitle: "Calculates gross amount, brokerage, other charges, and net debit/credit automatically.",
     wide: true,
     buildBody: ({ closeDialog, showError, clearError, bindFormValidation }) => {
-      const activeCustomers = state.customers.filter((c) => c.status !== "archived");
+      const activeCustomers = state.customers.filter((c) => c.status !== "archived" || c.id === existing?.customerId);
       const custF = createField({
         id: "itx-cust",
         label: "Customer",
         type: "select",
-        value: activeCustomers[0]?.id || "",
+        value: existing?.customerId || activeCustomers[0]?.id || "",
         required: true,
         options: activeCustomers.map((c) => ({ value: c.id, label: `${c.displayName} (${c.customerCode})` }))
       });
@@ -271,23 +276,27 @@ function openIpoTransactionModal(state) {
         id: "itx-ipo",
         label: "IPO",
         type: "select",
-        value: state.ipos[0]?.id || "",
+        value: existing?.ipoId || state.ipos[0]?.id || "",
         required: true,
         options: state.ipos.map((i) => ({ value: i.id, label: i.ipoName }))
       });
-      const tradingF = createField({ id: "itx-trd", label: "Trading Account", type: "select", value: "", required: true, options: [] });
-      const typeF = createField({ id: "itx-type", label: "Transaction Type", type: "select", value: "Sell", required: true, options: ["Buy", "Sell"] });
-      const dateF = createField({ id: "itx-date", label: "Transaction Date", type: "date", value: new Date().toISOString().split("T")[0], required: true });
-      const qtyF = createField({ id: "itx-qty", label: "Quantity", type: "number", value: "", required: true, attrs: { min: "1", step: "1" } });
-      const priceF = createField({ id: "itx-price", label: "Price Per Share (INR)", type: "number", value: "", required: true, attrs: { min: "0.01", step: "0.01" } });
+      const tradingF = createField({ id: "itx-trd", label: "Trading Account", type: "select", value: existing?.tradingAccountId || "", required: true, options: [] });
+      const typeF = createField({ id: "itx-type", label: "Transaction Type", type: "select", value: existing?.transactionType || "Sell", required: true, options: ["Buy", "Sell"] });
+      const dateF = createField({ id: "itx-date", label: "Transaction Date", type: "date", value: existing?.transactionDate || new Date().toISOString().split("T")[0], required: true });
+      const qtyF = createField({ id: "itx-qty", label: "Quantity", type: "number", value: existing?.quantity ?? "", required: true, attrs: { min: "1", step: "1" } });
+      const priceF = createField({ id: "itx-price", label: "Price Per Share (INR)", type: "number", value: existing?.pricePerShare ?? "", required: true, attrs: { min: "0.01", step: "0.01" } });
       const grossF = createField({ id: "itx-gross", label: "Gross Amount (INR)", value: "0.00", attrs: { readonly: true } });
-      const brokF = createField({ id: "itx-brok", label: "Brokerage (INR)", type: "number", value: String(state.preferences?.defaultBrokerageValue ?? 20), required: true, attrs: { min: "0", step: "0.01" } });
-      const chargesF = createField({ id: "itx-charges", label: "Other Charges (STT/GST/Stamp)", type: "number", value: "0", required: true, attrs: { min: "0", step: "0.01" } });
+      const brokF = createField({ id: "itx-brok", label: "Brokerage (INR)", type: "number", value: String(existing?.brokerage ?? state.preferences?.defaultBrokerageValue ?? 20), required: true, attrs: { min: "0", step: "0.01" } });
+      const chargesF = createField({ id: "itx-charges", label: "Other Charges (STT/GST/Stamp)", type: "number", value: String(existing?.otherCharges ?? 0), required: true, attrs: { min: "0", step: "0.01" } });
       const netF = createField({ id: "itx-net", label: "Net Debit / Credit (INR)", value: "0.00", attrs: { readonly: true } });
-      const settleF = createField({ id: "itx-settle", label: "Settlement Status", type: "select", value: "Settled", required: true, options: ["Settled", "Pending", "Cancelled"] });
-      const remarksF = createField({ id: "itx-remarks", label: "Remarks", type: "textarea", value: "", attrs: { maxlength: "400" } });
+      const settleF = createField({ id: "itx-settle", label: "Settlement Status", type: "select", value: existing?.settlementStatus || "Settled", required: true, options: ["Settled", "Pending", "Cancelled"] });
+      const remarksF = createField({ id: "itx-remarks", label: "Remarks", type: "textarea", value: existing?.remarks || "", attrs: { maxlength: "400" } });
 
-      const postLedgerCheckbox = el("input", { type: "checkbox", id: "itx-post-ledger", checked: true });
+      const postLedgerCheckbox = el("input", {
+        type: "checkbox",
+        id: "itx-post-ledger",
+        checked: existing ? Boolean(existing.postToLedger) : true
+      });
 
       const custSelect = custF.querySelector("select");
       const tradingSelect = tradingF.querySelector("select");
@@ -299,12 +308,12 @@ function openIpoTransactionModal(state) {
       const chargesInput = chargesF.querySelector("input");
       const netInput = netF.querySelector("input");
 
-      let brokerageEditedManually = false;
+      let brokerageEditedManually = Boolean(existing);
 
       function populateTrading(cid) {
-        const list = state.tradingAccounts.filter((t) => t.customerId === cid && t.status !== "archived");
+        const list = state.tradingAccounts.filter((t) => t.customerId === cid && (t.status !== "archived" || t.id === existing?.tradingAccountId));
         const opts = list.length
-          ? list.map((t) => el("option", { value: t.id }, `${t.brokerName} (${t.tradingCode}) · ${formatInr(t.currentBalance)}`))
+          ? list.map((t) => el("option", { value: t.id, selected: t.id === existing?.tradingAccountId }, `${t.brokerName} (${t.tradingCode}) · ${formatInr(t.currentBalance)}`))
           : [el("option", { value: "" }, "No trading accounts for customer")];
         tradingSelect.replaceChildren(...opts);
       }
@@ -333,6 +342,7 @@ function openIpoTransactionModal(state) {
       }
 
       populateTrading(custSelect.value);
+      if (existing) recalcAmounts(false);
       custSelect.addEventListener("change", () => populateTrading(custSelect.value));
       qtyInput.addEventListener("input", () => recalcAmounts(true));
       priceInput.addEventListener("input", () => recalcAmounts(true));
@@ -343,7 +353,7 @@ function openIpoTransactionModal(state) {
       chargesInput.addEventListener("input", () => recalcAmounts(false));
       typeSelect.addEventListener("change", () => recalcAmounts(false));
 
-      const submitBtn = el("button", { type: "submit", class: "btn btn-primary" }, "Record Transaction");
+      const submitBtn = el("button", { type: "submit", class: "btn btn-primary" }, existing ? "Save Transaction" : "Record Transaction");
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
@@ -368,24 +378,27 @@ function openIpoTransactionModal(state) {
         if (!validate()) return;
         submitBtn.disabled = true;
         try {
-          await saveIpoTransaction({
-            customerId: custSelect.value,
-            ipoId: ipoF.querySelector("select").value,
-            tradingAccountId: tradingSelect.value,
-            transactionType: typeSelect.value,
-            transactionDate: dateF.querySelector("input").value,
-            quantity: Number(qtyInput.value),
-            pricePerShare: Number(priceInput.value),
-            brokerage: Number(brokInput.value),
-            otherCharges: Number(chargesInput.value),
-            settlementStatus: settleF.querySelector("select").value,
-            postToLedger: postLedgerCheckbox.checked,
-            remarks: remarksF.querySelector("textarea").value
-          });
+          await saveIpoTransaction(
+            {
+              customerId: custSelect.value,
+              ipoId: ipoF.querySelector("select").value,
+              tradingAccountId: tradingSelect.value,
+              transactionType: typeSelect.value,
+              transactionDate: dateF.querySelector("input").value,
+              quantity: Number(qtyInput.value),
+              pricePerShare: Number(priceInput.value),
+              brokerage: Number(brokInput.value),
+              otherCharges: Number(chargesInput.value),
+              settlementStatus: settleF.querySelector("select").value,
+              postToLedger: postLedgerCheckbox.checked,
+              remarks: remarksF.querySelector("textarea").value
+            },
+            existing
+          );
           closeDialog("saved");
         } catch (err) {
           submitBtn.disabled = false;
-          showError(err?.message || "Failed to record transaction.");
+          showError(err?.message || "Failed to save transaction.");
         }
       });
 
@@ -394,7 +407,7 @@ function openIpoTransactionModal(state) {
   });
 }
 
-function openIpoRefundModal(state, existing = null) {
+export function openIpoRefundModal(state, existing = null) {
   openModalDialog({
     title: existing ? "Edit IPO Refund" : "Record IPO Refund",
     subtitle: "Supports partial and multiple refund entries per IPO application.",
@@ -426,7 +439,7 @@ function openIpoRefundModal(state, existing = null) {
         const list = app ? state.bankAccounts.filter((b) => b.customerId === app.customerId) : state.bankAccounts;
         const preferred = existing?.bankAccountId || app?.bankAccountId || "";
         const opts = list.length
-          ? list.map((b) => el("option", { value: b.id, selected: b.id === preferred }, `${b.bankName} (${b.accountNumberMasked})`))
+          ? list.map((b) => el("option", { value: b.id, selected: b.id === preferred }, getBankOptionLabel(b)))
           : [el("option", { value: "" }, "No bank accounts")];
         bankSelect.replaceChildren(...opts);
       }
@@ -582,7 +595,7 @@ export function renderIpoView(container, state) {
               { key: "applicationNumber", label: "App No.", render: (r) => el("code", {}, r.applicationNumber) },
               { key: "customerName", label: "Customer" },
               { key: "ipoName", label: "IPO" },
-              { key: "bankAccountLabel", label: "Bank" },
+              { key: "bankAccountLabel", label: "Bank", render: (r) => createBankAccountDisplayNode(r.bankAccountId, r.bankAccountLabel, state.bankAccounts) },
               { key: "appliedQuantity", label: "Qty", type: "number", align: "right" },
               { key: "appliedAmount", label: "Applied Amt", type: "number", align: "right", render: (r) => formatInr(r.appliedAmount) },
               { key: "allottedQuantity", label: "Allotted Qty", type: "number", align: "right" },
@@ -637,7 +650,39 @@ export function renderIpoView(container, state) {
               { key: "pricePerShare", label: "Price", type: "number", align: "right", render: (r) => formatInr(r.pricePerShare) },
               { key: "brokerage", label: "Brokerage", type: "number", align: "right", render: (r) => formatInr(r.brokerage) },
               { key: "netAmount", label: "Net Amt", type: "number", align: "right", render: (r) => formatInr(r.netAmount) },
-              { key: "settlementStatus", label: "Status", render: (r) => statusBadge(r.settlementStatus, getToneForStatus(r.settlementStatus)) }
+              { key: "settlementStatus", label: "Status", render: (r) => statusBadge(r.settlementStatus, getToneForStatus(r.settlementStatus)) },
+              {
+                key: "actions",
+                label: "Actions",
+                sortable: false,
+                render: (r) =>
+                  el(
+                    "div",
+                    { class: "table-actions" },
+                    el(
+                      "button",
+                      { type: "button", class: "btn btn-ghost btn-sm", onClick: () => openIpoTransactionModal(state, r) },
+                      "Edit"
+                    ),
+                    el(
+                      "button",
+                      {
+                        type: "button",
+                        class: "btn btn-ghost btn-sm text-danger",
+                        onClick: () =>
+                          openConfirmDialog({
+                            title: `Delete IPO transaction ${r.txCode}?`,
+                            message: `Permanently delete ${r.transactionType} transaction ${r.txCode} for ${r.ipoName} (${r.customerName})?${r.postToLedger ? " Any linked trading ledger entry will also be removed and account balance recalculated." : ""}`,
+                            confirmLabel: "Delete Transaction",
+                            onConfirm: async () => {
+                              await deleteIpoTransaction(r);
+                            }
+                          })
+                      },
+                      "Delete"
+                    )
+                  )
+              }
             ]
           })
         ),
@@ -703,7 +748,7 @@ export function renderIpoView(container, state) {
               { key: "customerName", label: "Customer" },
               { key: "ipoName", label: "IPO" },
               { key: "applicationNumber", label: "Application", render: (r) => el("code", {}, r.applicationNumber) },
-              { key: "bankAccountLabel", label: "Bank Account" },
+              { key: "bankAccountLabel", label: "Bank Account", render: (r) => createBankAccountDisplayNode(r.bankAccountId, r.bankAccountLabel, state.bankAccounts) },
               { key: "refundAmount", label: "Amount", type: "number", align: "right", render: (r) => formatInr(r.refundAmount) },
               { key: "referenceNumber", label: "Reference No." },
               { key: "refundStatus", label: "Status", render: (r) => statusBadge(r.refundStatus, getToneForStatus(r.refundStatus)) },
@@ -711,7 +756,29 @@ export function renderIpoView(container, state) {
                 key: "actions",
                 label: "Actions",
                 sortable: false,
-                render: (r) => el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => openIpoRefundModal(state, r) }, "Edit")
+                render: (r) =>
+                  el(
+                    "div",
+                    { class: "table-actions" },
+                    el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => openIpoRefundModal(state, r) }, "Edit"),
+                    el(
+                      "button",
+                      {
+                        type: "button",
+                        class: "btn btn-ghost btn-sm text-danger",
+                        onClick: () =>
+                          openConfirmDialog({
+                            title: `Delete IPO refund for ${r.ipoName}?`,
+                            message: `Permanently delete refund of ${formatInr(r.refundAmount)} for ${r.customerName}?`,
+                            confirmLabel: "Delete Refund",
+                            onConfirm: async () => {
+                              await deleteIpoRefund(r);
+                            }
+                          })
+                      },
+                      "Delete"
+                    )
+                  )
               }
             ]
           })

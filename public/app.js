@@ -5,6 +5,7 @@
  */
 
 import {
+  consumeVaultEmailActionFromUrl,
   isAdminUser,
   logoutUser,
   requestPasswordReset,
@@ -37,7 +38,8 @@ import {
   loadVaultConfig,
   lockVault,
   resetVaultSession,
-  subscribeVaultStatus
+  subscribeVaultStatus,
+  warmVaultCacheForState
 } from "/js/services/crypto-vault.js";
 import {
   getPortfolioState,
@@ -76,6 +78,7 @@ import { renderReportsView } from "/js/views/reports-view.js";
 import { renderSettingsView } from "/js/views/settings-view.js";
 import { renderTradingView } from "/js/views/trading-view.js";
 import { renderTransactionsView } from "/js/views/transactions-view.js";
+import { renderPasswordsView } from "/js/views/passwords-view.js";
 import { renderAdminView } from "/js/views/admin-view.js";
 
 const appState = {
@@ -83,7 +86,8 @@ const appState = {
   user: null,
   profile: null,
   currentRoute: null,
-  requestedPath: window.location.pathname
+  requestedPath: window.location.pathname,
+  vaultEmailVerifyResult: null
 };
 
 let unsubscribeProfile = null;
@@ -216,7 +220,18 @@ function updateVaultHeaderPill(vaultState = getVaultStatus()) {
   }
 }
 
-subscribeVaultStatus(updateVaultHeaderPill);
+subscribeVaultStatus((vaultState) => {
+  updateVaultHeaderPill(vaultState);
+  if (vaultState.unlocked) {
+    warmVaultCacheForState(getPortfolioState())
+      .then((changed) => {
+        if (changed && !document.querySelector("dialog[open]") && isWorkspaceRoute(appState.currentRoute)) {
+          renderWorkspaceOutlet();
+        }
+      })
+      .catch(() => {});
+  }
+});
 
 headerVaultBtn.addEventListener("click", async () => {
   if (getVaultStatus().unlocked) {
@@ -267,12 +282,19 @@ function renderWorkspaceOutlet() {
     case ROUTES.TRANSACTIONS:
       renderTransactionsView(workspaceOutlet, portfolioState);
       break;
+    case ROUTES.PASSWORDS:
+      renderPasswordsView(workspaceOutlet, portfolioState);
+      break;
     case ROUTES.REPORTS:
       renderReportsView(workspaceOutlet, portfolioState);
       break;
     case ROUTES.SETTINGS:
       renderSettingsView(workspaceOutlet, portfolioState, appState.user, appState.profile, {
-        onOpenEditProfile: openEditProfileModal
+        onOpenEditProfile: openEditProfileModal,
+        vaultEmailVerifyResult: appState.vaultEmailVerifyResult,
+        onConsumeVaultEmailResult: () => {
+          appState.vaultEmailVerifyResult = null;
+        }
       });
       break;
     case ROUTES.ADMIN:
@@ -352,6 +374,7 @@ for (const navEl of document.querySelectorAll("[data-nav]")) {
       "fixed-deposits": ROUTES.FIXED_DEPOSITS,
       "mutual-funds": ROUTES.MUTUAL_FUNDS,
       transactions: ROUTES.TRANSACTIONS,
+      passwords: ROUTES.PASSWORDS,
       reports: ROUTES.REPORTS,
       settings: ROUTES.SETTINGS,
       admin: ROUTES.ADMIN
@@ -700,10 +723,20 @@ if (isLocalhostOrigin() && !DEV_CONFIG.allowLocalhostDev) {
             if (subscribedPortfolioUid !== user.uid) {
               subscribedPortfolioUid = user.uid;
               syncUserDirectoryEntry(user, profile).catch(() => {});
-              loadVaultConfig(user.uid).catch(() => {});
               startPortfolioSubscriptions(user.uid, (err) => {
                 console.error("Portfolio subscription error:", err);
               });
+              loadVaultConfig(user.uid)
+                .catch(() => null)
+                .then(() => consumeVaultEmailActionFromUrl(user))
+                .then((res) => {
+                  if (res?.handled) {
+                    appState.vaultEmailVerifyResult = res;
+                    appState.requestedPath = ROUTES.SETTINGS;
+                    syncRoute();
+                  }
+                })
+                .catch(() => {});
             }
           }
           syncRoute();

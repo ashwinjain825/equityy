@@ -14,6 +14,7 @@ export const ROUTES = {
   FIXED_DEPOSITS: "/fixed-deposits",
   MUTUAL_FUNDS: "/mutual-funds",
   TRANSACTIONS: "/transactions",
+  PASSWORDS: "/passwords",
   REPORTS: "/reports",
   SETTINGS: "/settings",
   ADMIN: "/admin"
@@ -28,6 +29,7 @@ const WORKSPACE_PATHS = new Set([
   ROUTES.FIXED_DEPOSITS,
   ROUTES.MUTUAL_FUNDS,
   ROUTES.TRANSACTIONS,
+  ROUTES.PASSWORDS,
   ROUTES.REPORTS,
   ROUTES.SETTINGS,
   ROUTES.ADMIN

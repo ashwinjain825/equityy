@@ -6,8 +6,10 @@
 
 import { createIcon } from "/js/icons.js";
 import {
+  deleteTradingLedgerEntry,
   postTradingLedgerEntry,
-  toggleTradingAccountArchive
+  toggleTradingAccountArchive,
+  updateTradingLedgerEntry
 } from "/js/services/portfolio-store.js";
 import { openTradingAccountModal } from "/js/views/customers-view.js";
 import {
@@ -19,6 +21,7 @@ import {
   formatInr,
   formatShortDate,
   getToneForStatus,
+  openConfirmDialog,
   openModalDialog,
   statusBadge
 } from "/js/views/components.js";
@@ -36,59 +39,76 @@ const LEDGER_TYPES = [
 
 const CREDIT_TYPES = new Set(["Money Added", "Share Sale Proceeds", "Refund"]);
 
-function openLedgerEntryModal(state, defaultTradingAccountId = "", forceManualAdjustment = false) {
+export function openLedgerEntryModal(state, defaultTradingAccountId = "", forceManualAdjustment = false, existing = null) {
+  const isEditing = Boolean(existing?.id);
+  const isOpening = existing?.transactionType === "Opening Balance";
   openModalDialog({
-    title: forceManualAdjustment ? "Manual Balance Adjustment (Audited)" : "Post Trading Ledger Entry",
+    title: isEditing
+      ? `Edit Ledger Entry · ${existing.ledgerCode}`
+      : forceManualAdjustment
+        ? "Manual Balance Adjustment (Audited)"
+        : "Post Trading Ledger Entry",
     subtitle: "Balances update atomically via transaction ledger. Manual adjustments require an audit reason.",
     wide: true,
     buildBody: ({ closeDialog, showError, clearError, bindFormValidation }) => {
-      const activeAccounts = state.tradingAccounts.filter((t) => t.status !== "archived");
+      const activeAccounts = state.tradingAccounts.filter((t) => t.status !== "archived" || t.id === existing?.tradingAccountId);
       const acctF = createField({
         id: "ldg-acct",
         label: "Trading Account",
         type: "select",
-        value: defaultTradingAccountId || activeAccounts[0]?.id || "",
+        value: existing?.tradingAccountId || defaultTradingAccountId || activeAccounts[0]?.id || "",
         required: true,
         options: activeAccounts.map((t) => ({
           value: t.id,
           label: `${t.customerName} · ${t.brokerName} (${t.tradingCode}) · Bal: ${formatInr(t.currentBalance)}`
         }))
       });
+      const typeOptions = isOpening
+        ? ["Opening Balance"]
+        : forceManualAdjustment && !isEditing
+          ? ["Manual Adjustment"]
+          : LEDGER_TYPES;
       const typeF = createField({
         id: "ldg-type",
         label: "Transaction Type",
         type: "select",
-        value: forceManualAdjustment ? "Manual Adjustment" : "Money Added",
+        value: existing?.transactionType || (forceManualAdjustment ? "Manual Adjustment" : "Money Added"),
         required: true,
-        options: forceManualAdjustment ? ["Manual Adjustment"] : LEDGER_TYPES
+        options: typeOptions
       });
+      const existingIsDebit = existing ? Number(existing.debitAmount || 0) > 0 : false;
+      const existingAmount = existing
+        ? existingIsDebit
+          ? Number(existing.debitAmount || 0)
+          : Number(existing.creditAmount || 0)
+        : "";
       const dirF = createField({
         id: "ldg-dir",
         label: "Entry Direction",
         type: "select",
-        value: forceManualAdjustment ? "Credit" : "Credit",
+        value: existing ? (existingIsDebit ? "Debit" : "Credit") : "Credit",
         required: true,
-        options: ["Credit", "Debit"]
+        options: isOpening ? ["Credit"] : ["Credit", "Debit"]
       });
       const amtF = createField({
         id: "ldg-amt",
         label: "Amount (INR)",
         type: "number",
-        value: "",
+        value: existingAmount,
         required: true,
-        attrs: { min: "0.01", step: "0.01" }
+        attrs: { min: isOpening ? "0" : "0.01", step: "0.01" }
       });
       const dateF = createField({
         id: "ldg-date",
         label: "Transaction Date",
         type: "date",
-        value: new Date().toISOString().split("T")[0],
+        value: existing?.date || new Date().toISOString().split("T")[0],
         required: true
       });
       const refF = createField({
         id: "ldg-ref",
         label: "Reference Number",
-        value: "",
+        value: existing?.referenceNumber || "",
         hint: "Optional unique reference number (prevents duplicate entries).",
         attrs: { maxlength: "60" }
       });
@@ -96,13 +116,13 @@ function openLedgerEntryModal(state, defaultTradingAccountId = "", forceManualAd
         id: "ldg-ipo",
         label: "Linked IPO (Optional)",
         type: "select",
-        value: "",
+        value: existing?.linkedIpoId || "",
         options: [{ value: "", label: "None" }, ...state.ipos.map((i) => ({ value: i.id, label: i.ipoName }))]
       });
       const descF = createField({
         id: "ldg-desc",
         label: "Description",
-        value: "",
+        value: existing?.description || "",
         required: true,
         attrs: { maxlength: "200" }
       });
@@ -110,28 +130,28 @@ function openLedgerEntryModal(state, defaultTradingAccountId = "", forceManualAd
         id: "ldg-reason",
         label: "Audit Reason (Required for Manual Adjustments)",
         type: "textarea",
-        value: "",
-        required: forceManualAdjustment,
-        attrs: { maxlength: "300", minlength: forceManualAdjustment ? "5" : "0" }
+        value: existing?.adjustmentReason || "",
+        required: forceManualAdjustment || existing?.transactionType === "Manual Adjustment",
+        attrs: { maxlength: "300", minlength: forceManualAdjustment || existing?.transactionType === "Manual Adjustment" ? "5" : "0" }
       });
 
       const typeSelect = typeF.querySelector("select");
       const dirSelect = dirF.querySelector("select");
       const reasonInput = reasonF.querySelector("textarea");
 
-      function syncTypeBehavior() {
+      function syncTypeBehavior(isUserChange = false) {
         const t = typeSelect.value;
-        if (t !== "Manual Adjustment") {
+        if (t !== "Manual Adjustment" && t !== "Opening Balance" && (isUserChange || !isEditing)) {
           dirSelect.value = CREDIT_TYPES.has(t) ? "Credit" : "Debit";
         }
         const isAdj = t === "Manual Adjustment";
         reasonInput.required = isAdj;
         reasonF.hidden = !isAdj;
       }
-      syncTypeBehavior();
-      typeSelect.addEventListener("change", syncTypeBehavior);
+      syncTypeBehavior(false);
+      typeSelect.addEventListener("change", () => syncTypeBehavior(true));
 
-      const submitBtn = el("button", { type: "submit", class: "btn btn-primary" }, "Post Ledger Entry");
+      const submitBtn = el("button", { type: "submit", class: "btn btn-primary" }, isEditing ? "Save Ledger Entry" : "Post Ledger Entry");
       const form = el(
         "form",
         { class: "auth-form", novalidate: true },
@@ -158,7 +178,7 @@ function openLedgerEntryModal(state, defaultTradingAccountId = "", forceManualAd
 
         submitBtn.disabled = true;
         try {
-          await postTradingLedgerEntry({
+          const payload = {
             tradingAccountId: acctF.querySelector("select").value,
             transactionType: typeSelect.value,
             creditAmount: isCredit ? amount : 0,
@@ -168,11 +188,16 @@ function openLedgerEntryModal(state, defaultTradingAccountId = "", forceManualAd
             linkedIpoId: ipoF.querySelector("select").value,
             description: descF.querySelector("input").value,
             adjustmentReason: reasonInput.value
-          });
+          };
+          if (isEditing) {
+            await updateTradingLedgerEntry(existing, payload);
+          } else {
+            await postTradingLedgerEntry(payload);
+          }
           closeDialog("saved");
         } catch (err) {
           submitBtn.disabled = false;
-          showError(err?.message || "Failed to post ledger entry.");
+          showError(err?.message || "Failed to save ledger entry.");
         }
       });
 
@@ -364,6 +389,43 @@ export function renderTradingView(container, state) {
                 el("span", {}, r.description || "—"),
                 r.adjustmentReason ? el("div", { class: "table-subtext" }, `Audit: ${r.adjustmentReason}`) : null,
                 r.referenceNumber ? el("div", { class: "table-subtext" }, `Ref: ${r.referenceNumber}`) : null
+              )
+          },
+          {
+            key: "actions",
+            label: "Actions",
+            sortable: false,
+            render: (r) =>
+              el(
+                "div",
+                { class: "table-actions" },
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn btn-ghost btn-sm",
+                    onClick: () =>
+                      openLedgerEntryModal(state, r.tradingAccountId, r.transactionType === "Manual Adjustment", r)
+                  },
+                  "Edit"
+                ),
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn btn-ghost btn-sm text-danger",
+                    onClick: () =>
+                      openConfirmDialog({
+                        title: `Delete ledger entry ${r.ledgerCode}?`,
+                        message: `Permanently delete "${r.transactionType}" (${r.ledgerCode}) for ${r.customerName} and recalculate the trading account balance?`,
+                        confirmLabel: "Delete Entry",
+                        onConfirm: async () => {
+                          await deleteTradingLedgerEntry(r);
+                        }
+                      })
+                  },
+                  "Delete"
+                )
               )
           }
         ]

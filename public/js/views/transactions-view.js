@@ -3,12 +3,21 @@
  */
 
 import {
+  deleteIpoRefund,
+  deleteIpoTransaction,
+  deleteTradingLedgerEntry
+} from "/js/services/portfolio-store.js";
+import { openIpoRefundModal, openIpoTransactionModal } from "/js/views/ipo-view.js";
+import { openLedgerEntryModal } from "/js/views/trading-view.js";
+import {
+  createBankAccountDisplayNode,
   createDataTable,
   createPageHeader,
   el,
   formatInr,
   formatShortDate,
   getToneForStatus,
+  openConfirmDialog,
   statusBadge
 } from "/js/views/components.js";
 
@@ -27,10 +36,12 @@ export function renderTransactionsView(container, state) {
       source: "Trading Ledger",
       type: l.transactionType,
       account: l.tradingAccountLabel,
+      accountNode: l.tradingAccountLabel,
       debit: Number(l.debitAmount || 0),
       credit: Number(l.creditAmount || 0),
       ref: l.referenceNumber || l.ledgerCode,
-      notes: l.description || l.adjustmentReason || ""
+      notes: l.description || l.adjustmentReason || "",
+      raw: l
     });
   }
 
@@ -42,10 +53,12 @@ export function renderTransactionsView(container, state) {
       source: "IPO Trade",
       type: tx.transactionType,
       account: `${tx.ipoName} · ${tx.tradingAccountLabel}`,
+      accountNode: `${tx.ipoName} · ${tx.tradingAccountLabel}`,
       debit: tx.transactionType === "Buy" ? Number(tx.netAmount || 0) : 0,
       credit: tx.transactionType === "Sell" ? Number(tx.netAmount || 0) : 0,
       ref: tx.txCode,
-      notes: `${tx.quantity} shares @ ${formatInr(tx.pricePerShare)} (Brok: ${formatInr(tx.brokerage)})`
+      notes: `${tx.quantity} shares @ ${formatInr(tx.pricePerShare)} (Brok: ${formatInr(tx.brokerage)})`,
+      raw: tx
     });
   }
 
@@ -57,10 +70,17 @@ export function renderTransactionsView(container, state) {
       source: "IPO Refund",
       type: r.refundStatus,
       account: `${r.ipoName} · ${r.bankAccountLabel}`,
+      accountNode: el(
+        "span",
+        {},
+        `${r.ipoName} · `,
+        createBankAccountDisplayNode(r.bankAccountId, r.bankAccountLabel, state.bankAccounts)
+      ),
       debit: 0,
       credit: Number(r.refundAmount || 0),
       ref: r.referenceNumber || r.applicationNumber,
-      notes: r.notes || ""
+      notes: r.notes || "",
+      raw: r
     });
   }
 
@@ -143,10 +163,65 @@ export function renderTransactionsView(container, state) {
           { key: "customerName", label: "Customer" },
           { key: "source", label: "Source" },
           { key: "type", label: "Type", render: (r) => statusBadge(r.type, getToneForStatus(r.type)) },
-          { key: "account", label: "Account / IPO" },
+          { key: "account", label: "Account / IPO", render: (r) => r.accountNode || r.account },
           { key: "debit", label: "Debit", type: "number", align: "right", render: (r) => (r.debit > 0 ? el("span", { class: "text-danger-bold" }, formatInr(r.debit)) : "—") },
           { key: "credit", label: "Credit", type: "number", align: "right", render: (r) => (r.credit > 0 ? el("span", { class: "text-success-bold" }, formatInr(r.credit)) : "—") },
-          { key: "ref", label: "Reference", render: (r) => el("code", {}, r.ref || "—") }
+          { key: "ref", label: "Reference", render: (r) => el("code", {}, r.ref || "—") },
+          {
+            key: "actions",
+            label: "Actions",
+            sortable: false,
+            render: (r) =>
+              el(
+                "div",
+                { class: "table-actions" },
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn btn-ghost btn-sm",
+                    onClick: () => {
+                      if (r.source === "Trading Ledger") {
+                        openLedgerEntryModal(
+                          state,
+                          r.raw.tradingAccountId,
+                          r.raw.transactionType === "Manual Adjustment",
+                          r.raw
+                        );
+                      } else if (r.source === "IPO Trade") {
+                        openIpoTransactionModal(state, r.raw);
+                      } else if (r.source === "IPO Refund") {
+                        openIpoRefundModal(state, r.raw);
+                      }
+                    }
+                  },
+                  "Edit"
+                ),
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn btn-ghost btn-sm text-danger",
+                    onClick: () =>
+                      openConfirmDialog({
+                        title: `Delete ${r.source} transaction?`,
+                        message: `Permanently delete ${r.type} (${r.ref || r.source}) for ${r.customerName}?${r.source === "Trading Ledger" || (r.source === "IPO Trade" && r.raw.postToLedger) ? " Affected trading account balance will be recalculated automatically." : ""}`,
+                        confirmLabel: "Delete Transaction",
+                        onConfirm: async () => {
+                          if (r.source === "Trading Ledger") {
+                            await deleteTradingLedgerEntry(r.raw);
+                          } else if (r.source === "IPO Trade") {
+                            await deleteIpoTransaction(r.raw);
+                          } else if (r.source === "IPO Refund") {
+                            await deleteIpoRefund(r.raw);
+                          }
+                        }
+                      })
+                  },
+                  "Delete"
+                )
+              )
+          }
         ]
       })
     )

@@ -106,7 +106,7 @@ service cloud.firestore {
     //
     // Subcollection: users/{userId}/tradingLedger
     // Document ID: {entryId}
-    // Access: Owner-only read & create. Append-only immutable financial ledger (update/delete forbidden).
+    // Access: Owner-only CRUD. Trading account financial ledger entries.
     //
     // Subcollection: users/{userId}/fixedDeposits
     // Document ID: {fdId}
@@ -123,6 +123,11 @@ service cloud.firestore {
     // Subcollection: users/{userId}/settings
     // Document ID: 'preferences'
     // Access: Owner-only read/create/update; delete forbidden. Brokerage default rules.
+    //
+    // Subcollection: users/{userId}/passwords
+    // Document ID: {passwordId}
+    // Access: Owner-only CRUD. Customer platform credentials with AES-256-GCM encrypted passwordEnc
+    //         and optional tpinEnc ({ iv, ct, v } or null), loginUrl ("" or http(s):// <= 500 chars).
     //
     // ===============================================================
 
@@ -869,8 +874,7 @@ service cloud.firestore {
         isBoundedString(data.linkedTransactionId, 128) &&
         isBoundedString(data.adjustmentReason, 300) &&
         (data.transactionType != 'Manual Adjustment' || data.adjustmentReason.size() >= 5) &&
-        data.createdAt is timestamp &&
-        data.createdAt == request.time;
+        data.createdAt is timestamp;
     }
 
     function isValidFixedDeposit(data, userId) {
@@ -1037,6 +1041,49 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidPasswordEntry(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'customerId',
+        'customerName',
+        'platformName',
+        'platformCategory',
+        'loginUrl',
+        'username',
+        'passwordEnc',
+        'tpinEnc',
+        'notes',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        isStringInRange(data.customerId, 1, 128) &&
+        isStringInRange(data.customerName, 1, 100) &&
+        isStringInRange(data.platformName, 1, 100) &&
+        data.platformCategory is string &&
+        data.platformCategory in [
+          'Broker / Trading',
+          'Banking',
+          'Demat / Depository',
+          'Mutual Fund',
+          'Government / Tax',
+          'Email',
+          'Other'
+        ] &&
+        isBoundedString(data.loginUrl, 500) &&
+        (data.loginUrl == '' || data.loginUrl.matches("^https?://.*")) &&
+        isStringInRange(data.username, 1, 150) &&
+        isValidEncryptedBlob(data.passwordEnc) &&
+        (data.tpinEnc == null || isValidEncryptedBlob(data.tpinEnc)) &&
+        isBoundedString(data.notes, 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -1198,12 +1245,17 @@ service cloud.firestore {
         allow delete: if isOwner(userId);
       }
 
-      // 7. Trading Account Ledger (append-only immutable financial audit trail)
+      // 7. Trading Account Ledger (owner-only CRUD)
       match /tradingLedger/{entryId} {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId) &&
-          isValidLedgerEntry(request.resource.data, userId);
-        allow update, delete: if false;
+          isValidLedgerEntry(request.resource.data, userId) &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidLedgerEntry(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid', 'ledgerCode', 'createdAt']) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
       }
 
       // 8a. Fixed Deposits
@@ -1251,6 +1303,19 @@ service cloud.firestore {
           isValidPreferences(request.resource.data, userId) &&
           areImmutableFieldsUnchanged(['ownerUid']);
         allow delete: if false;
+      }
+
+      // 11. Encrypted Customer Platform Passwords (AES-256-GCM encrypted password & optional TPIN)
+      match /passwords/{passwordId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidPasswordEntry(request.resource.data, userId) &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidPasswordEntry(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid', 'createdAt']) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
       }
     }
 

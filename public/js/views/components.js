@@ -7,11 +7,15 @@ import { auth } from "/firebase-config.js";
 import { createIcon } from "/js/icons.js";
 import { recordAuditEvent } from "/js/services/audit-service.js";
 import {
+  getCachedDecryptedValue,
   getVaultStatus,
   initializeVault,
+  isVaultUnlocked,
   loadVaultConfig,
-  unlockVault
+  unlockVault,
+  warmVaultCacheForState
 } from "/js/services/crypto-vault.js";
+import { getPortfolioState } from "/js/services/portfolio-store.js";
 import { bindFormValidation } from "/js/validation.js";
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -454,7 +458,10 @@ export async function ensureVaultUnlocked() {
 
   await loadVaultConfig(uid);
   const status = getVaultStatus();
-  if (status.unlocked) return true;
+  if (status.unlocked) {
+    await warmVaultCacheForState(getPortfolioState()).catch(() => {});
+    return true;
+  }
 
   return new Promise((resolve) => {
     const isSetup = !status.configured;
@@ -560,6 +567,7 @@ export async function ensureVaultUnlocked() {
               await unlockVault(uid, passInput.value);
             }
             closeDialog("unlocked");
+            await warmVaultCacheForState(getPortfolioState()).catch(() => {});
             resolve(true);
           } catch (err) {
             submitBtn.disabled = false;
@@ -627,4 +635,62 @@ export function createField({
     control,
     el("span", { id: errId, class: "field-error", hidden: true })
   );
+}
+
+/**
+ * Renders an encrypted field as full plaintext when the Encryption Vault is unlocked,
+ * or shows the locked fallback when the vault is locked.
+ */
+export function createVaultTextNode(blob, lockedFallback = "—", tag = "code") {
+  if (!blob) return el(tag, {}, lockedFallback || "—");
+  if (!isVaultUnlocked()) {
+    return el(tag, {}, lockedFallback || "Locked");
+  }
+  const cached = getCachedDecryptedValue(blob);
+  if (cached !== null) {
+    return el(tag, {}, cached || "—");
+  }
+  const node = el(tag, {}, "Decrypting…");
+  import("/js/services/crypto-vault.js")
+    .then(({ decryptSensitiveValue }) => decryptSensitiveValue(blob))
+    .then((plain) => {
+      node.textContent = plain || "—";
+    })
+    .catch(() => {
+      node.textContent = lockedFallback || "—";
+    });
+  return node;
+}
+
+/**
+ * Resolves a bank account label with full unmasked account number when the vault is unlocked.
+ */
+export function createBankAccountDisplayNode(bankAccountId, fallbackLabel, bankAccounts = []) {
+  const bank = bankAccounts.find((b) => b.id === bankAccountId);
+  if (!bank) return fallbackLabel || "—";
+  if (!isVaultUnlocked() || !bank.accountNumberEnc) {
+    return `${bank.bankName} (${bank.accountNumberMasked})`;
+  }
+  const cached = getCachedDecryptedValue(bank.accountNumberEnc);
+  if (cached !== null) {
+    return `${bank.bankName} (${cached})`;
+  }
+  return el(
+    "span",
+    {},
+    `${bank.bankName} (`,
+    createVaultTextNode(bank.accountNumberEnc, bank.accountNumberMasked, "span"),
+    ")"
+  );
+}
+
+export function getBankOptionLabel(bank) {
+  if (!bank) return "";
+  if (isVaultUnlocked() && bank.accountNumberEnc) {
+    const cached = getCachedDecryptedValue(bank.accountNumberEnc);
+    if (cached !== null) {
+      return `${bank.bankName} (${cached})`;
+    }
+  }
+  return `${bank.bankName} (${bank.accountNumberMasked})`;
 }

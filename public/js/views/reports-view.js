@@ -13,7 +13,7 @@ import {
   parseCsvWorkbookText,
   parseWorkbookFile
 } from "/js/services/excel-service.js";
-import { maskBankAccount } from "/js/services/crypto-vault.js";
+import { isVaultUnlocked, maskBankAccount } from "/js/services/crypto-vault.js";
 import {
   saveBankAccount,
   saveCardMetadata,
@@ -723,7 +723,11 @@ export function renderReportsView(container, state) {
   let reportCust = container.dataset.repCust || "all";
 
   const exportFeedback = el("div", { class: "alert-banner", role: "status", "aria-live": "polite", hidden: true });
-  const unmaskedExportCheckbox = el("input", { type: "checkbox", id: "rep-unmasked-check" });
+  const unmaskedExportCheckbox = el("input", {
+    type: "checkbox",
+    id: "rep-unmasked-check",
+    checked: isVaultUnlocked()
+  });
 
   function showExportMsg(tone, msg) {
     exportFeedback.dataset.tone = tone;
