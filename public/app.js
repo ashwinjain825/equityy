@@ -80,6 +80,7 @@ import { renderSettingsView } from "/js/views/settings-view.js";
 import { renderTradingView } from "/js/views/trading-view.js";
 import { renderTransactionsView } from "/js/views/transactions-view.js";
 import { renderPasswordsView } from "/js/views/passwords-view.js";
+import { renderApiKeysView } from "/js/views/api-keys-view.js";
 import { renderAdminView } from "/js/views/admin-view.js";
 import { initBackgroundTaskDock } from "/js/views/task-dock.js";
 import { runBackgroundTask } from "/js/services/background-tasks.js";
@@ -295,6 +296,9 @@ function renderWorkspaceOutlet() {
     case ROUTES.PASSWORDS:
       renderPasswordsView(workspaceOutlet, portfolioState);
       break;
+    case ROUTES.API_KEYS:
+      renderApiKeysView(workspaceOutlet, portfolioState);
+      break;
     case ROUTES.REPORTS:
       renderReportsView(workspaceOutlet, portfolioState);
       break;
@@ -385,6 +389,7 @@ for (const navEl of document.querySelectorAll("[data-nav]")) {
       "mutual-funds": ROUTES.MUTUAL_FUNDS,
       transactions: ROUTES.TRANSACTIONS,
       passwords: ROUTES.PASSWORDS,
+      "api-keys": ROUTES.API_KEYS,
       reports: ROUTES.REPORTS,
       settings: ROUTES.SETTINGS,
       admin: ROUTES.ADMIN

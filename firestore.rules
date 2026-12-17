@@ -129,6 +129,33 @@ service cloud.firestore {
     // Access: Owner-only CRUD. Customer platform credentials with AES-256-GCM encrypted passwordEnc
     //         and optional tpinEnc ({ iv, ct, v } or null), loginUrl ("" or http(s):// <= 500 chars).
     //
+    // Subcollection: users/{userId}/apiKeys
+    // Document ID: {keyId}
+    // Access: Owner-only read/create/update; delete forbidden.
+    //         Stores SHA-256 hashed API keys (keyHash + keyPrefix) with active -> revoked
+    //         one-way lifecycle, immutable usage counters from clients, and atomic quota
+    //         enforcement against users/{userId}/apiKeyMeta/quota (1..10 active keys).
+    // Fields:
+    //   - ownerUid: string (required, immutable, == userId)
+    //   - name: string (required, 1..60 chars)
+    //   - keyPrefix: string (required, immutable, matches ^eqt_live_[A-Za-z0-9_-]{6,14}$)
+    //   - keyHash: string (required, immutable, matches ^[a-f0-9]{64}$)
+    //   - status: string (required, 'active' -> 'revoked' one-way)
+    //   - requestCount: int (required, immutable on update, 0 on create)
+    //   - lastUsedAt: timestamp | null (required, immutable on update, null on create)
+    //   - revokedAt: timestamp | null (required, null while active, == request.time on revoke, immutable once revoked)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - updatedAt: timestamp (required, == request.time on create and update)
+    //
+    // Subcollection: users/{userId}/apiKeyMeta
+    // Document ID: 'quota'
+    // Access: Owner-only read/create/update; delete forbidden.
+    // Fields:
+    //   - ownerUid: string (required, immutable, == userId)
+    //   - activeCount: int (required, 0..10)
+    //   - totalIssued: int (required, 0..100000)
+    //   - updatedAt: timestamp (required, == request.time on create and update)
+    //
     // ===============================================================
 
     // ===============================================================
@@ -225,6 +252,11 @@ service cloud.firestore {
     // Validate YYYY-MM-DD calendar date string format or null (for user profile DOB)
     function isValidDateOfBirth(dob) {
       return dob == null || isValidCalendarDate(dob);
+    }
+
+    // Validate timestamp or null
+    function isValidTimestampOrNull(val) {
+      return val == null || val is timestamp;
     }
 
     // Validate that immutable fields have not changed on update
@@ -1110,6 +1142,60 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidApiKey(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'name',
+        'keyPrefix',
+        'keyHash',
+        'status',
+        'requestCount',
+        'lastUsedAt',
+        'revokedAt',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        validStringLength('name', 1, 60) &&
+        data.keyPrefix is string &&
+        data.keyPrefix.matches('^eqt_live_[A-Za-z0-9_-]{6,14}$') &&
+        data.keyHash is string &&
+        data.keyHash.matches('^[a-f0-9]{64}$') &&
+        data.status in ['active', 'revoked'] &&
+        data.requestCount is int &&
+        data.requestCount >= 0 &&
+        data.requestCount <= 1000000000 &&
+        isValidTimestampOrNull(data.lastUsedAt) &&
+        isValidTimestampOrNull(data.revokedAt) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidApiKeyQuota(data, userId) {
+      let allowedFields = [
+        'ownerUid',
+        'activeCount',
+        'totalIssued',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        data.activeCount is int &&
+        data.activeCount >= 0 &&
+        data.activeCount <= 10 &&
+        data.totalIssued is int &&
+        data.totalIssued >= 0 &&
+        data.totalIssued <= 100000 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -1342,6 +1428,76 @@ service cloud.firestore {
           areImmutableFieldsUnchanged(['ownerUid', 'createdAt']) &&
           request.resource.data.createdAt == resource.data.createdAt;
         allow delete: if isOwner(userId);
+      }
+
+      // 12. Per-user API Keys (SHA-256 hashed credentials, one-way revocation, atomic quota check)
+      match /apiKeys/{keyId} {
+        allow read: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidApiKey(request.resource.data, userId) &&
+          request.resource.data.status == 'active' &&
+          request.resource.data.requestCount == 0 &&
+          request.resource.data.lastUsedAt == null &&
+          request.resource.data.revokedAt == null &&
+          request.resource.data.createdAt == request.time &&
+          existsAfter(/databases/$(database)/documents/users/$(userId)/apiKeyMeta/quota) &&
+          getAfter(/databases/$(database)/documents/users/$(userId)/apiKeyMeta/quota).data.activeCount is int &&
+          getAfter(/databases/$(database)/documents/users/$(userId)/apiKeyMeta/quota).data.activeCount >= 1 &&
+          getAfter(/databases/$(database)/documents/users/$(userId)/apiKeyMeta/quota).data.activeCount <= 10;
+
+        allow update: if isOwner(userId) &&
+          isValidApiKey(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged([
+            'ownerUid',
+            'keyPrefix',
+            'keyHash',
+            'createdAt',
+            'requestCount',
+            'lastUsedAt'
+          ]) &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          (
+            (
+              resource.data.status == 'active' &&
+              request.resource.data.status == 'active' &&
+              request.resource.data.revokedAt == null
+            ) ||
+            (
+              resource.data.status == 'active' &&
+              request.resource.data.status == 'revoked' &&
+              request.resource.data.revokedAt == request.time &&
+              existsAfter(/databases/$(database)/documents/users/$(userId)/apiKeyMeta/quota) &&
+              getAfter(/databases/$(database)/documents/users/$(userId)/apiKeyMeta/quota).data.activeCount is int &&
+              getAfter(/databases/$(database)/documents/users/$(userId)/apiKeyMeta/quota).data.activeCount >= 0 &&
+              getAfter(/databases/$(database)/documents/users/$(userId)/apiKeyMeta/quota).data.activeCount <= 10
+            ) ||
+            (
+              resource.data.status == 'revoked' &&
+              request.resource.data.status == 'revoked' &&
+              request.resource.data.revokedAt == resource.data.revokedAt
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // 13. Per-user API Key Quota Metadata ('quota' doc only; delete forbidden)
+      match /apiKeyMeta/{metaId} {
+        allow read: if isOwner(userId) && metaId == 'quota';
+
+        allow create: if isOwner(userId) &&
+          metaId == 'quota' &&
+          isValidApiKeyQuota(request.resource.data, userId);
+
+        allow update: if isOwner(userId) &&
+          metaId == 'quota' &&
+          isValidApiKeyQuota(request.resource.data, userId) &&
+          areImmutableFieldsUnchanged(['ownerUid']) &&
+          request.resource.data.activeCount >= 0 &&
+          request.resource.data.activeCount <= 10;
+
+        allow delete: if false;
       }
     }
 

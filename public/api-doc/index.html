@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Equitty API Reference | v1 Documentation</title>
+  <meta name="description" content="Official REST API v1 documentation for Equitty: Bearer API key authentication, rate limits, pagination, endpoints, and Firebase Spark-plan compatibility.">
+  <meta name="theme-color" content="#1e3a8a">
+  <link rel="icon" type="image/png" href="/resources/images/tab-logo.png">
+  <link rel="stylesheet" href="/api-doc/api-doc.css">
+  <script type="module" src="/api-doc/api-doc.js"></script>
+</head>
+<body>
+  <header class="docs-topbar">
+    <div class="docs-topbar-left">
+      <button type="button" id="docs-nav-toggle" class="docs-mobile-btn" aria-label="Toggle API navigation" aria-expanded="false">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
+      </button>
+      <a href="/api-doc" class="docs-brand">
+        <img src="/resources/images/logo.png" alt="Equitty" width="28" height="27">
+        <span>Equitty</span>
+        <span class="docs-version-pill">API v1</span>
+      </a>
+    </div>
+
+    <div class="docs-search-wrap">
+      <svg class="docs-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <input
+        type="search"
+        id="docs-search-input"
+        placeholder="Search endpoints, params, errors (Press / to focus)…"
+        aria-label="Search API documentation"
+        autocomplete="off"
+      >
+      <span id="docs-search-count" class="docs-search-count" hidden></span>
+    </div>
+
+    <div class="docs-topbar-actions">
+      <div class="docs-lang-switch" role="group" aria-label="Preferred code sample language">
+        <button type="button" class="lang-pill is-active" data-global-lang="curl">cURL</button>
+        <button type="button" class="lang-pill" data-global-lang="python">Python</button>
+        <button type="button" class="lang-pill" data-global-lang="javascript">JavaScript</button>
+      </div>
+      <a href="/api-keys" class="docs-cta-link">Manage API Keys →</a>
+    </div>
+  </header>
+
+  <div class="docs-layout">
+    <aside id="docs-sidebar" class="docs-sidebar" aria-label="API documentation navigation">
+      <nav id="docs-sidebar-nav"></nav>
+    </aside>
+
+    <main id="docs-main" class="docs-main" tabindex="-1">
+      <section id="section-overview" class="docs-section" data-search="overview introduction base url rest json version v1">
+        <div class="docs-hero">
+          <p class="docs-eyebrow">Developer Platform</p>
+          <h1>Equitty REST API <span class="mono-inline">v1</span></h1>
+          <p class="docs-lead">
+            Programmatic, read-only JSON access to your isolated Equitty portfolio records—including customer profiles,
+            bank and trading accounts, IPO masters, allotments, buy/sell settlements, refunds, fixed deposits, mutual funds,
+            and unified cashflow transactions.
+          </p>
+          <div class="docs-meta-strip">
+            <div class="meta-tile">
+              <span class="meta-label">Base Path</span>
+              <code>/api/v1</code>
+            </div>
+            <div class="meta-tile">
+              <span class="meta-label">Authentication</span>
+              <code>Authorization: Bearer eqt_live_...</code>
+            </div>
+            <div class="meta-tile">
+              <span class="meta-label">Response Format</span>
+              <code>application/json (UTF-8)</code>
+            </div>
+            <div class="meta-tile">
+              <span class="meta-label">Rate Limit</span>
+              <code>120 req / 60s per key</code>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="section-authentication" class="docs-section" data-search="authentication bearer token api key eqt_live_ security isolation sha256 revoke">
+        <h2>Authentication &amp; Security Model</h2>
+        <p>
+          All <code>/api/v1/*</code> endpoints require an active personal API key prefixed with <code>eqt_live_</code> passed via the
+          HTTP <code>Authorization</code> header. Each user can maintain up to <strong>10 active API keys</strong> from the
+          <a href="/api-keys">API Keys Dashboard</a>.
+        </p>
+
+        <div class="callout callout-security">
+          <strong>Security Guarantees</strong>
+          <ul>
+            <li>Plaintext API secrets are revealed <strong>once</strong> at creation and never stored—Firestore persists only the <code>SHA-256</code> hex digest.</li>
+            <li>Never pass API keys in query strings (e.g. <code>?apiKey=</code>), URLs, client-side frontend bundles, or log files.</li>
+            <li>Authorization is derived exclusively from the verified key's owner UID; any user ID supplied in query parameters is ignored.</li>
+            <li>Revoked keys are invalidated immediately and rejected with <code>401 unauthorized</code>.</li>
+            <li>Client-side AES-256-GCM encrypted fields (Aadhaar, PAN, bank account numbers, passwords) are never decrypted server-side; the API exposes masked indicators and portfolio accounting records only.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="section-spark-architecture" class="docs-section" data-search="firebase spark plan free tier compatibility firestore rest identity toolkit hosting">
+        <h2>Firebase Spark Plan Compatibility Notice</h2>
+        <div class="callout callout-info">
+          <strong>Verified Spark Free-Tier Architecture</strong>
+          <p>
+            Equitty hosts this documentation portal (<code>/api-doc</code>), the SPA workspace, and SHA-256 hashed API key storage
+            100% on the free <strong>Firebase Spark plan</strong> (Firebase Hosting + Authentication + Cloud Firestore).
+          </p>
+          <ul>
+            <li>
+              <strong>Static Hosting Boundary:</strong> Firebase Hosting on the Spark plan serves static files only and cannot execute
+              backend HTTP middleware to verify custom <code>Authorization: Bearer eqt_live_...</code> headers on <code>equityy.web.app/api/v1/*</code>
+              without Firebase Cloud Functions or Cloud Run (which require upgrading to the Blaze plan) or running the included
+              <code>api/</code> gateway runtime locally or on an edge host.
+            </li>
+            <li>
+              <strong>Live 100% Spark-Native REST Access Today:</strong> Scripts integrating directly against Equitty's live Spark deployment
+              with zero backend upgrades or extra cloud services can authenticate via Firebase Authentication's Identity Toolkit REST API to obtain
+              a short-lived Firebase <code>idToken</code> and query their owner-isolated Firestore REST collections directly under strict <code>firestore.rules</code> isolation.
+            </li>
+          </ul>
+        </div>
+
+        <h3>Live Firebase Spark REST Integration (Zero Extra Services)</h3>
+        <div id="spark-code-panel"></div>
+      </section>
+
+      <section id="section-envelope-pagination" class="docs-section" data-search="pagination limit page cursor filter sort date from to requestId timestamp envelope">
+        <h2>Response Envelope, Pagination &amp; Filtering</h2>
+        <p>Every JSON response includes a unique <code>requestId</code>, ISO-8601 UTC <code>timestamp</code>, and normalized payload structure.</p>
+
+        <div class="split-grid">
+          <div class="card-block">
+            <h4>Standard Pagination &amp; Query Params</h4>
+            <table class="params-table">
+              <thead>
+                <tr><th>Parameter</th><th>Type</th><th>Description</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>limit</code></td><td>integer</td><td>Items per page (default <code>25</code>, max <code>100</code>).</td></tr>
+                <tr><td><code>page</code></td><td>integer</td><td>1-based page index (default <code>1</code>).</td></tr>
+                <tr><td><code>from</code></td><td>string</td><td>Inclusive start date filter (<code>YYYY-MM-DD</code>).</td></tr>
+                <tr><td><code>to</code></td><td>string</td><td>Inclusive end date filter (<code>YYYY-MM-DD</code>).</td></tr>
+                <tr><td><code>customerId</code></td><td>string</td><td>Filter records linked to a specific customer ID.</td></tr>
+                <tr><td><code>sortBy</code></td><td>string</td><td>Field name to sort by (endpoint-specific).</td></tr>
+                <tr><td><code>sortOrder</code></td><td>string</td><td><code>asc</code> or <code>desc</code> (default <code>desc</code>).</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="card-block">
+            <h4>Standard Response Envelope</h4>
+            <pre class="code-pre"><code>{
+  <span class="tok-key">"ok"</span>: <span class="tok-kw">true</span>,
+  <span class="tok-key">"requestId"</span>: <span class="tok-str">"req_9f4b2a1c8e7d"</span>,
+  <span class="tok-key">"timestamp"</span>: <span class="tok-str">"2026-12-17T14:20:00.000Z"</span>,
+  <span class="tok-key">"apiVersion"</span>: <span class="tok-str">"v1"</span>,
+  <span class="tok-key">"pagination"</span>: {
+    <span class="tok-key">"page"</span>: <span class="tok-num">1</span>,
+    <span class="tok-key">"limit"</span>: <span class="tok-num">25</span>,
+    <span class="tok-key">"total"</span>: <span class="tok-num">42</span>,
+    <span class="tok-key">"totalPages"</span>: <span class="tok-num">2</span>,
+    <span class="tok-key">"hasNextPage"</span>: <span class="tok-kw">true</span>
+  },
+  <span class="tok-key">"data"</span>: [ ... ]
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <section id="section-errors-limits" class="docs-section" data-search="error codes 400 401 403 404 405 429 500 rate limit headers x-ratelimit">
+        <h2>Rate Limits &amp; Standard Error Codes</h2>
+        <p>
+          Keys are rate-limited using a sliding 60-second window (<strong>120 requests / minute</strong> per key).
+          Every API response emits standard rate-limit headers:
+          <code>X-RateLimit-Limit</code>, <code>X-RateLimit-Remaining</code>, and <code>X-RateLimit-Reset</code>.
+        </p>
+
+        <div class="split-grid">
+          <div class="card-block">
+            <h4>HTTP Status &amp; Error Codes</h4>
+            <table class="params-table">
+              <thead>
+                <tr><th>Status</th><th>Code</th><th>Meaning</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>200</code></td><td><code>OK</code></td><td>Request succeeded cleanly.</td></tr>
+                <tr><td><code>400</code></td><td><code>INVALID_PARAMETER</code></td><td>Invalid pagination, date, or query parameter.</td></tr>
+                <tr><td><code>401</code></td><td><code>UNAUTHORIZED</code></td><td>Missing, malformed, invalid, or revoked Bearer API key.</td></tr>
+                <tr><td><code>403</code></td><td><code>FORBIDDEN</code></td><td>Key lacks scope or access was denied.</td></tr>
+                <tr><td><code>404</code></td><td><code>NOT_FOUND</code></td><td>Endpoint route or requested resource does not exist.</td></tr>
+                <tr><td><code>405</code></td><td><code>METHOD_NOT_ALLOWED</code></td><td>Only read-only <code>GET</code> requests are permitted.</td></tr>
+                <tr><td><code>429</code></td><td><code>RATE_LIMIT_EXCEEDED</code></td><td>Per-key request budget exceeded; honor <code>Retry-After</code>.</td></tr>
+                <tr><td><code>500</code></td><td><code>INTERNAL_ERROR</code></td><td>Unexpected server processing failure.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="card-block">
+            <h4>Standard Error Payload</h4>
+            <pre class="code-pre"><code>{
+  <span class="tok-key">"ok"</span>: <span class="tok-kw">false</span>,
+  <span class="tok-key">"requestId"</span>: <span class="tok-str">"req_1a8c5d9e3f02"</span>,
+  <span class="tok-key">"timestamp"</span>: <span class="tok-str">"2026-12-17T14:20:05.120Z"</span>,
+  <span class="tok-key">"error"</span>: {
+    <span class="tok-key">"code"</span>: <span class="tok-str">"RATE_LIMIT_EXCEEDED"</span>,
+    <span class="tok-key">"message"</span>: <span class="tok-str">"Rate limit of 120 requests per 60s exceeded."</span>,
+    <span class="tok-key">"status"</span>: <span class="tok-num">429</span>,
+    <span class="tok-key">"retryAfterSeconds"</span>: <span class="tok-num">18</span>
+  }
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <div id="endpoints-container"></div>
+
+      <div id="docs-empty-search" class="docs-empty" hidden>
+        <h3>No matching endpoints or guides</h3>
+        <p>Try searching for <code>customers</code>, <code>transactions</code>, <code>ipo</code>, <code>429</code>, or <code>summary</code>.</p>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

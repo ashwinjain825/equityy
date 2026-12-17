@@ -18,6 +18,7 @@ const ROUTE_TITLES = {
   [ROUTES.MUTUAL_FUNDS]: "Equitty | Mutual Funds",
   [ROUTES.TRANSACTIONS]: "Equitty | Transactions",
   [ROUTES.PASSWORDS]: "Equitty | Passwords",
+  [ROUTES.API_KEYS]: "Equitty | API Keys",
   [ROUTES.REPORTS]: "Equitty | Reports",
   [ROUTES.SETTINGS]: "Equitty | Settings",
   [ROUTES.ADMIN]: "Equitty | Admin Users"

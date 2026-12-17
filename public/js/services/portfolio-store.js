@@ -78,6 +78,7 @@ const initialState = () => ({
   fixedDeposits: [],
   mutualFunds: [],
   passwords: [],
+  apiKeys: [],
   auditLogs: [],
   adminDirectory: [],
   preferences: {
@@ -140,6 +141,7 @@ export function startPortfolioSubscriptions(uid, onError) {
     ["fixedDeposits", "maturityDate", "asc"],
     ["mutualFunds", "investmentDate", "desc"],
     ["passwords", "createdAt", "desc"],
+    ["apiKeys", "createdAt", "desc"],
     ["auditLogs", "createdAt", "desc"]
   ];
 
