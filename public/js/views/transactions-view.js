@@ -58,7 +58,7 @@ export function renderTransactionsView(container, state) {
       debit: tx.transactionType === "Buy" ? Number(tx.netAmount || 0) : 0,
       credit: tx.transactionType === "Sell" ? Number(tx.netAmount || 0) : 0,
       ref: tx.txCode,
-      notes: `${tx.quantity} shares @ ${formatInr(tx.pricePerShare)} (Brok: ${formatInr(tx.brokerage)})`,
+      notes: `${tx.quantity} shares @ ${formatInr(tx.pricePerShare)} (${tx.transactionType === "Sell" && tx.settlementStatus === "Pending" ? "Charges: NA · Pending" : `Charges: ${formatInr(Number(tx.brokerage || 0) + Number(tx.otherCharges || 0))}`})`,
       raw: tx
     });
   }
@@ -70,16 +70,20 @@ export function renderTransactionsView(container, state) {
       customerName: r.customerName,
       source: "IPO Refund",
       type: r.refundStatus,
-      account: `${r.ipoName} · ${r.bankAccountLabel}`,
-      accountNode: el(
-        "span",
-        {},
-        `${r.ipoName} · `,
-        createBankAccountDisplayNode(r.bankAccountId, r.bankAccountLabel, state.bankAccounts)
-      ),
+      account: r.bankAccountLabel ? `${r.ipoName} · ${r.bankAccountLabel}` : r.ipoName,
+      accountNode: r.bankAccountId
+        ? el(
+            "span",
+            {},
+            `${r.ipoName} · `,
+            createBankAccountDisplayNode(r.bankAccountId, r.bankAccountLabel, state.bankAccounts)
+          )
+        : r.bankAccountLabel
+          ? `${r.ipoName} · ${r.bankAccountLabel}`
+          : r.ipoName,
       debit: 0,
       credit: Number(r.refundAmount || 0),
-      ref: r.referenceNumber || r.applicationNumber,
+      ref: r.referenceNumber || r.txCode || r.applicationNumber || "—",
       notes: r.notes || "",
       raw: r
     });

@@ -129,15 +129,11 @@ const IMPORT_SCHEMAS = {
   ipos: {
     label: "IPO Master",
     fields: [
-      { key: "companyName", label: "Company Name", required: true },
       { key: "ipoName", label: "IPO Name", required: true },
-      { key: "ipoType", label: "IPO Type (Mainboard/SME)", required: false },
-      { key: "openDate", label: "Open Date (YYYY-MM-DD)", required: true },
-      { key: "closeDate", label: "Close Date (YYYY-MM-DD)", required: true },
       { key: "priceBandMin", label: "Price Band Min", required: true },
       { key: "priceBandMax", label: "Price Band Max", required: true },
       { key: "lotSize", label: "Lot Size", required: true },
-      { key: "issueSize", label: "Issue Size", required: false }
+      { key: "allotmentDate", label: "Allotment Date (YYYY-MM-DD)", required: false }
     ]
   }
 };
@@ -694,15 +690,16 @@ function validateImportRow(targetEntity, mapped, rowNumber, state, seenKeys, imp
   }
 
   // IPO Master
-  if (!mapped.companyName || !mapped.ipoName || !mapped.openDate || !mapped.closeDate) {
-    return { status: "Error", message: "Missing required Company, IPO Name, or dates." };
+  if (!mapped.ipoName) {
+    return { status: "Error", message: "Missing required IPO Name." };
   }
   const lot = Number(mapped.lotSize);
   const pmin = Number(mapped.priceBandMin || 0);
-  const pmax = Number(mapped.priceBandMax || 0);
+  const pmax = Number(mapped.priceBandMax ?? mapped.priceBandMin ?? 0);
   if (!Number.isInteger(lot) || lot <= 0 || pmax < pmin) {
     return { status: "Error", message: "Invalid Lot Size or Price Band." };
   }
+  const allotmentDate = parseFlexibleCalendarDate(mapped.allotmentDate);
   const ipoKey = mapped.ipoName.toLowerCase();
   const isDup =
     seenKeys.has(ipoKey) ||
@@ -714,7 +711,7 @@ function validateImportRow(targetEntity, mapped, rowNumber, state, seenKeys, imp
 
   return {
     status: "Valid",
-    payload: { ...mapped, lotSize: lot, priceBandMin: pmin, priceBandMax: pmax }
+    payload: { ...mapped, allotmentDate, lotSize: lot, priceBandMin: pmin, priceBandMax: pmax }
   };
 }
 
@@ -1337,8 +1334,10 @@ export function renderReportsView(container, state) {
                     Quantity: t.quantity,
                     Price: t.pricePerShare,
                     Gross: t.grossAmount,
-                    Brokerage: t.brokerage,
-                    "Other Charges": t.otherCharges,
+                    "Brokerage & Charges":
+                      t.transactionType === "Sell" && t.settlementStatus === "Pending"
+                        ? "NA"
+                        : Number(t.brokerage || 0) + Number(t.otherCharges || 0),
                     "Net Amount": t.netAmount,
                     Status: t.settlementStatus,
                     Remarks: t.remarks

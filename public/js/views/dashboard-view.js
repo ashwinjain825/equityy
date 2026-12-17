@@ -7,6 +7,7 @@ import { isAdminUser } from "/js/auth-service.js";
 import { ROUTES } from "/js/router.js";
 import {
   computeApplicationPendingRefund,
+  computePendingSellRefunds,
   computeTotalIpoInvestment
 } from "/js/services/portfolio-store.js";
 import {
@@ -87,13 +88,19 @@ export function renderFinancialDashboard(container, state, user, profile, naviga
   );
   const totalMfInvestment = activeMfs.reduce((s, m) => s + Number(m.investedAmount || 0), 0);
 
+  const pendingSellTxs = computePendingSellRefunds(state.ipoTransactions);
   const pendingRefundApps = ipoApps.filter(
     (a) => computeApplicationPendingRefund(a, state.ipoRefunds) > 0
   );
-  const pendingRefundAmount = pendingRefundApps.reduce(
-    (s, a) => s + computeApplicationPendingRefund(a, state.ipoRefunds),
-    0
-  );
+  const pendingSellAmount = pendingSellTxs
+    .filter((t) => matchCustomer(t.customerId) && inDateRange(t.transactionDate))
+    .reduce((s, t) => s + Number(t.grossAmount || 0), 0);
+  const pendingRefundAmount =
+    pendingSellAmount +
+    pendingRefundApps.reduce(
+      (s, a) => s + computeApplicationPendingRefund(a, state.ipoRefunds),
+      0
+    );
 
   // Recent unified transactions
   const recentTx = [];
@@ -292,8 +299,8 @@ export function renderFinancialDashboard(container, state, user, profile, naviga
       "div",
       { class: "stats-grid-4" },
       createStatCard({ label: "Total Customers", value: String(customers.length), hint: `${activeCustomersCount} active` }),
-      createStatCard({ label: "Total IPO Applications", value: String(ipoApps.length), hint: "Filtered applications" }),
-      createStatCard({ label: "Active IPO Applications", value: String(activeIpoApps.length), hint: "Applied / mandate active" }),
+      createStatCard({ label: "Total Allotments", value: String(ipoApps.length), hint: "Filtered allotments" }),
+      createStatCard({ label: "Pending Sell Refunds", value: String(pendingSellTxs.length), hint: "Awaiting refund entry" }),
       createStatCard({ label: "Total IPO Investment", value: formatInr(totalIpoInvestment), hint: "Allotted + active applied" }),
       createStatCard({ label: "Trading Account Balance", value: formatInr(totalTradingBalance), hint: `${tradingAccounts.length} active broker account(s)` }),
       createStatCard({ label: "Total FD Investment", value: formatInr(totalFdInvestment), hint: `${activeFds.length} active FD(s)` }),
@@ -401,20 +408,35 @@ export function renderFinancialDashboard(container, state, user, profile, naviga
         createDataTable({
           id: "dash-pending-refunds",
           caption: "Pending IPO refunds",
-          rows: pendingRefundApps.slice(0, 6),
+          rows: [
+            ...pendingSellTxs
+              .filter((t) => matchCustomer(t.customerId) && inDateRange(t.transactionDate))
+              .map((t) => ({
+                customerName: t.customerName,
+                ipoName: t.ipoName,
+                status: "Pending",
+                amount: Number(t.grossAmount || 0)
+              })),
+            ...pendingRefundApps.map((a) => ({
+              customerName: a.customerName,
+              ipoName: a.ipoName,
+              status: a.applicationStatus,
+              amount: computeApplicationPendingRefund(a, state.ipoRefunds)
+            }))
+          ].slice(0, 6),
           pageSize: 6,
           emptyTitle: "No pending refunds",
-          emptyDescription: "Applications awaiting refund will be flagged here.",
+          emptyDescription: "Pending Sell transactions awaiting refund will be flagged here.",
           columns: [
             { key: "customerName", label: "Customer" },
             { key: "ipoName", label: "IPO" },
-            { key: "applicationStatus", label: "Status", render: (r) => statusBadge(r.applicationStatus, getToneForStatus(r.applicationStatus)) },
+            { key: "status", label: "Status", render: (r) => statusBadge(r.status, getToneForStatus(r.status)) },
             {
-              key: "pending",
-              label: "Est. Pending",
+              key: "amount",
+              label: "Expected Amt",
               type: "number",
               align: "right",
-              render: (r) => formatInr(computeApplicationPendingRefund(r, state.ipoRefunds))
+              render: (r) => formatInr(r.amount)
             }
           ]
         })
