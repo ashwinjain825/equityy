@@ -539,7 +539,9 @@ export function openConfirmDialog({ title, message, confirmLabel = "Confirm", to
             onClick: async () => {
               confirmBtn.disabled = true;
               try {
-                await onConfirm();
+                if (typeof onConfirm === "function") {
+                  await onConfirm();
+                }
                 closeDialog("confirm");
                 resolve(true);
               } catch (err) {

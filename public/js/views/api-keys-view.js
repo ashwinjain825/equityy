@@ -397,21 +397,22 @@ export function renderApiKeysView(container, state) {
                           {
                             type: "button",
                             class: "btn btn-ghost btn-sm text-danger",
-                            onClick: async () => {
-                              const ok = await openConfirmDialog({
+                            onClick: () => {
+                              openConfirmDialog({
                                 title: "Revoke API Key?",
                                 message: `Immediately invalidate "${r.name}" (${r.keyPrefix}•••)? Any script or integration using this key will fail authentication and cannot reactivate it.`,
                                 confirmLabel: "Revoke Key",
-                                danger: true
-                              });
-                              if (!ok) return;
-                              runBackgroundTask({
-                                title: `Revoking API key "${r.name}"…`,
-                                successMessage: `API key "${r.name}" permanently revoked.`,
-                                errorMessage: `Failed to revoke "${r.name}"`,
-                                dedupeKey: `revoke:apikey:${r.id}`,
-                                lockKey: `apikey:${r.id}`,
-                                task: () => revokeUserApiKey(r.id)
+                                tone: "danger",
+                                onConfirm: () => {
+                                  runBackgroundTask({
+                                    title: `Revoking API key "${r.name}"…`,
+                                    successMessage: `API key "${r.name}" permanently revoked.`,
+                                    errorMessage: `Failed to revoke "${r.name}"`,
+                                    dedupeKey: `revoke:apikey:${r.id}`,
+                                    lockKey: `apikey:${r.id}`,
+                                    task: () => revokeUserApiKey(r.id)
+                                  });
+                                }
                               });
                             }
                           },
