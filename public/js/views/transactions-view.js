@@ -2,6 +2,7 @@
  * Consolidated Cross-Module Transactions View.
  */
 
+import { runBackgroundTask } from "/js/services/background-tasks.js";
 import {
   deleteIpoRefund,
   deleteIpoTransaction,
@@ -207,14 +208,25 @@ export function renderTransactionsView(container, state) {
                         title: `Delete ${r.source} transaction?`,
                         message: `Permanently delete ${r.type} (${r.ref || r.source}) for ${r.customerName}?${r.source === "Trading Ledger" || (r.source === "IPO Trade" && r.raw.postToLedger) ? " Affected trading account balance will be recalculated automatically." : ""}`,
                         confirmLabel: "Delete Transaction",
-                        onConfirm: async () => {
-                          if (r.source === "Trading Ledger") {
-                            await deleteTradingLedgerEntry(r.raw);
-                          } else if (r.source === "IPO Trade") {
-                            await deleteIpoTransaction(r.raw);
-                          } else if (r.source === "IPO Refund") {
-                            await deleteIpoRefund(r.raw);
-                          }
+                        onConfirm: () => {
+                          const label = r.ref || r.source;
+                          runBackgroundTask({
+                            title: `Deleting transaction (${label})…`,
+                            successMessage: `Transaction (${label}) deleted successfully.`,
+                            errorMessage: `Failed to delete transaction (${label})`,
+                            dedupeKey: `delete:${r.source}:${r.raw.id}`,
+                            lockKey: r.raw.tradingAccountId ? `tradingAccount:${r.raw.tradingAccountId}` : "",
+                            retryable: true,
+                            task: async () => {
+                              if (r.source === "Trading Ledger") {
+                                await deleteTradingLedgerEntry(r.raw);
+                              } else if (r.source === "IPO Trade") {
+                                await deleteIpoTransaction(r.raw);
+                              } else if (r.source === "IPO Refund") {
+                                await deleteIpoRefund(r.raw);
+                              }
+                            }
+                          });
                         }
                       })
                   },

@@ -5,6 +5,7 @@
  */
 
 import { createIcon } from "/js/icons.js";
+import { runBackgroundTask } from "/js/services/background-tasks.js";
 import {
   deleteTradingLedgerEntry,
   postTradingLedgerEntry,
@@ -169,36 +170,39 @@ export function openLedgerEntryModal(state, defaultTradingAccountId = "", forceM
       );
 
       const validate = bindFormValidation(form);
-      form.addEventListener("submit", async (e) => {
+      form.addEventListener("submit", (e) => {
         e.preventDefault();
         clearError();
         if (!validate()) return;
         const amount = Number(amtF.querySelector("input").value);
         const isCredit = dirSelect.value === "Credit";
-
-        submitBtn.disabled = true;
-        try {
-          const payload = {
-            tradingAccountId: acctF.querySelector("select").value,
-            transactionType: typeSelect.value,
-            creditAmount: isCredit ? amount : 0,
-            debitAmount: isCredit ? 0 : amount,
-            date: dateF.querySelector("input").value,
-            referenceNumber: refF.querySelector("input").value,
-            linkedIpoId: ipoF.querySelector("select").value,
-            description: descF.querySelector("input").value,
-            adjustmentReason: reasonInput.value
-          };
-          if (isEditing) {
-            await updateTradingLedgerEntry(existing, payload);
-          } else {
-            await postTradingLedgerEntry(payload);
-          }
-          closeDialog("saved");
-        } catch (err) {
-          submitBtn.disabled = false;
-          showError(err?.message || "Failed to save ledger entry.");
-        }
+        const payload = {
+          tradingAccountId: acctF.querySelector("select").value,
+          transactionType: typeSelect.value,
+          creditAmount: isCredit ? amount : 0,
+          debitAmount: isCredit ? 0 : amount,
+          date: dateF.querySelector("input").value,
+          referenceNumber: refF.querySelector("input").value,
+          linkedIpoId: ipoF.querySelector("select").value,
+          description: descF.querySelector("input").value,
+          adjustmentReason: reasonInput.value
+        };
+        const lockKeys = [
+          existing?.tradingAccountId ? `tradingAccount:${existing.tradingAccountId}` : "",
+          payload.tradingAccountId ? `tradingAccount:${payload.tradingAccountId}` : ""
+        ].filter(Boolean);
+        closeDialog("submitted");
+        runBackgroundTask({
+          title: isEditing ? `Updating transaction ${existing.ledgerCode}…` : "Posting ledger entry…",
+          successMessage: isEditing
+            ? `Transaction ${existing.ledgerCode} updated successfully.`
+            : "Ledger entry posted successfully.",
+          errorMessage: isEditing ? `Failed to update ${existing.ledgerCode}` : "Failed to post ledger entry",
+          dedupeKey: isEditing ? `save:ledger:${existing.id}` : "",
+          lockKeys,
+          retryable: true,
+          task: () => (isEditing ? updateTradingLedgerEntry(existing, payload) : postTradingLedgerEntry(payload))
+        });
       });
 
       return form;
@@ -349,7 +353,7 @@ export function renderTradingView(container, state) {
                 { class: "table-actions" },
                 el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => openLedgerEntryModal(state, r.id, false) }, "Add Entry"),
                 el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => openTradingAccountModal(r.customerId, state.customers, r) }, "Edit"),
-                el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => toggleTradingAccountArchive(r) }, r.status === "archived" ? "Restore" : "Archive")
+                el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => runBackgroundTask({ title: `${r.status === "archived" ? "Restoring" : "Archiving"} ${r.brokerName}…`, successMessage: `${r.brokerName} ${r.status === "archived" ? "restored" : "archived"}.`, dedupeKey: `archive:trading:${r.id}`, retryable: true, task: () => toggleTradingAccountArchive(r) }) }, r.status === "archived" ? "Restore" : "Archive")
               )
           }
         ]
@@ -419,8 +423,16 @@ export function renderTradingView(container, state) {
                         title: `Delete ledger entry ${r.ledgerCode}?`,
                         message: `Permanently delete "${r.transactionType}" (${r.ledgerCode}) for ${r.customerName} and recalculate the trading account balance?`,
                         confirmLabel: "Delete Entry",
-                        onConfirm: async () => {
-                          await deleteTradingLedgerEntry(r);
+                        onConfirm: () => {
+                          runBackgroundTask({
+                            title: `Deleting transaction ${r.ledgerCode}…`,
+                            successMessage: `Transaction ${r.ledgerCode} deleted successfully.`,
+                            errorMessage: `Failed to delete ${r.ledgerCode}`,
+                            dedupeKey: `delete:ledger:${r.id}`,
+                            lockKey: r.tradingAccountId ? `tradingAccount:${r.tradingAccountId}` : "",
+                            retryable: true,
+                            task: () => deleteTradingLedgerEntry(r)
+                          });
                         }
                       })
                   },

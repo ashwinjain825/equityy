@@ -6,6 +6,7 @@
  */
 
 import { createIcon } from "/js/icons.js";
+import { runBackgroundTask } from "/js/services/background-tasks.js";
 import {
   decryptSensitiveValue,
   getCachedDecryptedValue,
@@ -195,30 +196,33 @@ export async function openPasswordModal(state, defaultCustomerId = "", existing 
       );
 
       const validate = bindFormValidation(form);
-      form.addEventListener("submit", async (e) => {
+      form.addEventListener("submit", (e) => {
         e.preventDefault();
         clearError();
         if (!validate()) return;
-        submitBtn.disabled = true;
-        try {
-          await savePasswordEntry(
-            {
-              customerId: custF.querySelector("select").value,
-              platformName: platformF.querySelector("input").value,
-              platformCategory: categoryF.querySelector("select").value,
-              loginUrl: urlF.querySelector("input").value,
-              username: usernameF.querySelector("input").value,
-              password: passwordF.querySelector("input").value,
-              tpin: tpinF.querySelector("input").value,
-              notes: notesF.querySelector("textarea").value
-            },
-            existing
-          );
-          closeDialog("saved");
-        } catch (err) {
-          submitBtn.disabled = false;
-          showError(err?.message || "Failed to save password.");
-        }
+        const payload = {
+          customerId: custF.querySelector("select").value,
+          platformName: platformF.querySelector("input").value,
+          platformCategory: categoryF.querySelector("select").value,
+          loginUrl: urlF.querySelector("input").value,
+          username: usernameF.querySelector("input").value,
+          password: passwordF.querySelector("input").value,
+          tpin: tpinF.querySelector("input").value,
+          notes: notesF.querySelector("textarea").value
+        };
+        const label = payload.platformName.trim() || "password";
+        closeDialog("submitted");
+        runBackgroundTask({
+          title: existing ? `Updating ${label} password…` : `Saving ${label} password…`,
+          successMessage: existing
+            ? `${label} password updated successfully.`
+            : `${label} password saved successfully.`,
+          errorMessage: `Failed to save ${label} password`,
+          dedupeKey: existing?.id ? `save:password:${existing.id}` : "",
+          lockKey: "vault:write",
+          retryable: true,
+          task: () => savePasswordEntry(payload, existing)
+        });
       });
 
       return form;
@@ -337,9 +341,19 @@ export function buildPasswordsTable(rows, state, { showCustomerColumn = true, on
                   title: `Delete ${r.platformName} password?`,
                   message: `Permanently delete the stored ${r.platformName} credentials for ${r.customerName}? This cannot be undone.`,
                   confirmLabel: "Delete Password",
-                  onConfirm: async () => {
-                    await deletePasswordEntry(r);
-                    if (onAfterChange) onAfterChange();
+                  onConfirm: () => {
+                    runBackgroundTask({
+                      title: `Deleting ${r.platformName} password…`,
+                      successMessage: `${r.platformName} credentials deleted.`,
+                      errorMessage: `Failed to delete ${r.platformName} password`,
+                      dedupeKey: `delete:password:${r.id}`,
+                      lockKey: `password:${r.id}`,
+                      retryable: true,
+                      task: async () => {
+                        await deletePasswordEntry(r);
+                        if (onAfterChange) onAfterChange();
+                      }
+                    });
                   }
                 })
             },

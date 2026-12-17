@@ -5,6 +5,7 @@
  */
 
 import { createIcon } from "/js/icons.js";
+import { runBackgroundTask } from "/js/services/background-tasks.js";
 import {
   recordMutualFundRedemption,
   saveFixedDeposit,
@@ -83,34 +84,36 @@ function openFdModal(state, existing = null) {
       );
 
       const validate = bindFormValidation(form);
-      form.addEventListener("submit", async (e) => {
+      form.addEventListener("submit", (e) => {
         e.preventDefault();
         clearError();
         if (!validate()) return;
-        submitBtn.disabled = true;
-        try {
-          await saveFixedDeposit(
-            {
-              customerId: custSelect.value,
-              bankAccountId: bankSelect.value,
-              fdNumber: fdNoF.querySelector("input").value,
-              principalAmount: Number(principalF.querySelector("input").value),
-              interestRate: Number(rateF.querySelector("input").value),
-              interestType: intTypeF.querySelector("select").value,
-              interestPayoutFrequency: freqF.querySelector("select").value,
-              status: statusF.querySelector("select").value,
-              startDate: startF.querySelector("input").value,
-              maturityDate: matDateF.querySelector("input").value,
-              maturityAmount: Number(matAmtF.querySelector("input").value),
-              notes: notesF.querySelector("textarea").value
-            },
-            existing
-          );
-          closeDialog("saved");
-        } catch (err) {
-          submitBtn.disabled = false;
-          showError(err?.message || "Failed to save Fixed Deposit.");
-        }
+        const payload = {
+          customerId: custSelect.value,
+          bankAccountId: bankSelect.value,
+          fdNumber: fdNoF.querySelector("input").value,
+          principalAmount: Number(principalF.querySelector("input").value),
+          interestRate: Number(rateF.querySelector("input").value),
+          interestType: intTypeF.querySelector("select").value,
+          interestPayoutFrequency: freqF.querySelector("select").value,
+          status: statusF.querySelector("select").value,
+          startDate: startF.querySelector("input").value,
+          maturityDate: matDateF.querySelector("input").value,
+          maturityAmount: Number(matAmtF.querySelector("input").value),
+          notes: notesF.querySelector("textarea").value
+        };
+        const fdNo = payload.fdNumber.trim() || "FD";
+        closeDialog("submitted");
+        runBackgroundTask({
+          title: existing ? `Updating FD ${fdNo}…` : `Saving FD ${fdNo}…`,
+          successMessage: existing
+            ? `Fixed Deposit ${fdNo} updated successfully.`
+            : `Fixed Deposit ${fdNo} saved successfully.`,
+          errorMessage: `Failed to save FD ${fdNo}`,
+          dedupeKey: existing?.id ? `save:fd:${existing.id}` : "",
+          retryable: true,
+          task: () => saveFixedDeposit(payload, existing)
+        });
       });
 
       return form;
@@ -299,34 +302,36 @@ function openMutualFundModal(state, existing = null) {
       );
 
       const validate = bindFormValidation(form);
-      form.addEventListener("submit", async (e) => {
+      form.addEventListener("submit", (e) => {
         e.preventDefault();
         clearError();
         if (!validate()) return;
-        submitBtn.disabled = true;
-        try {
-          await saveMutualFund(
-            {
-              customerId: custF.querySelector("select").value,
-              amcName: amcF.querySelector("input").value,
-              schemeName: schemeF.querySelector("input").value,
-              schemeCategory: catF.querySelector("select").value,
-              folioNumber: folioF.querySelector("input").value,
-              investmentType: typeF.querySelector("select").value,
-              investmentDate: dateF.querySelector("input").value,
-              investedAmount: Number(amtInput.value),
-              navAtPurchase: Number(navInput.value),
-              unitsPurchased: Number(unitsInput.value),
-              currentUnits: currUnitsInput.value === "" ? Number(unitsInput.value) : Number(currUnitsInput.value),
-              manualValuation: manValF.querySelector("input").value
-            },
-            existing
-          );
-          closeDialog("saved");
-        } catch (err) {
-          submitBtn.disabled = false;
-          showError(err?.message || "Failed to save mutual fund.");
-        }
+        const payload = {
+          customerId: custF.querySelector("select").value,
+          amcName: amcF.querySelector("input").value,
+          schemeName: schemeF.querySelector("input").value,
+          schemeCategory: catF.querySelector("select").value,
+          folioNumber: folioF.querySelector("input").value,
+          investmentType: typeF.querySelector("select").value,
+          investmentDate: dateF.querySelector("input").value,
+          investedAmount: Number(amtInput.value),
+          navAtPurchase: Number(navInput.value),
+          unitsPurchased: Number(unitsInput.value),
+          currentUnits: currUnitsInput.value === "" ? Number(unitsInput.value) : Number(currUnitsInput.value),
+          manualValuation: manValF.querySelector("input").value
+        };
+        const scheme = payload.schemeName.trim() || "mutual fund";
+        closeDialog("submitted");
+        runBackgroundTask({
+          title: existing ? `Updating ${scheme}…` : `Saving ${scheme}…`,
+          successMessage: existing
+            ? `Mutual fund "${scheme}" updated successfully.`
+            : `Mutual fund "${scheme}" saved successfully.`,
+          errorMessage: `Failed to save "${scheme}"`,
+          dedupeKey: existing?.id ? `save:mf:${existing.id}` : "",
+          retryable: true,
+          task: () => saveMutualFund(payload, existing)
+        });
       });
 
       return form;
@@ -361,24 +366,27 @@ function openMfRedemptionModal(mf) {
       );
 
       const validate = bindFormValidation(form);
-      form.addEventListener("submit", async (e) => {
+      form.addEventListener("submit", (e) => {
         e.preventDefault();
         clearError();
         if (!validate()) return;
-        submitBtn.disabled = true;
-        try {
-          await recordMutualFundRedemption(mf.id, {
-            units: Number(unitsF.querySelector("input").value),
-            amount: Number(amtF.querySelector("input").value),
-            nav: Number(navF.querySelector("input").value || 0),
-            date: dateF.querySelector("input").value,
-            remarks: remF.querySelector("input").value
-          });
-          closeDialog("saved");
-        } catch (err) {
-          submitBtn.disabled = false;
-          showError(err?.message || "Failed to record redemption.");
-        }
+        const redemption = {
+          units: Number(unitsF.querySelector("input").value),
+          amount: Number(amtF.querySelector("input").value),
+          nav: Number(navF.querySelector("input").value || 0),
+          date: dateF.querySelector("input").value,
+          remarks: remF.querySelector("input").value
+        };
+        closeDialog("submitted");
+        runBackgroundTask({
+          title: `Recording redemption for ${mf.schemeName}…`,
+          successMessage: `Redemption for ${mf.schemeName} recorded successfully.`,
+          errorMessage: `Failed to record redemption for ${mf.schemeName}`,
+          dedupeKey: `redeem:mf:${mf.id}`,
+          lockKey: `mf:${mf.id}`,
+          retryable: true,
+          task: () => recordMutualFundRedemption(mf.id, redemption)
+        });
       });
 
       return form;

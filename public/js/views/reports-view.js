@@ -6,6 +6,7 @@
 
 import { createIcon } from "/js/icons.js";
 import { recordAuditEvent } from "/js/services/audit-service.js";
+import { runBackgroundTask } from "/js/services/background-tasks.js";
 import {
   buildBankExportRows,
   buildCustomerExportRows,
@@ -787,14 +788,15 @@ export function renderReportsView(container, state) {
       description: l.description || ""
     }));
 
-  async function runExport(handler) {
+  function runExport(label, handler) {
     exportFeedback.hidden = true;
-    try {
-      await handler();
-      showExportMsg("success", "Report exported and recorded in the security audit log.");
-    } catch (err) {
-      showExportMsg("error", err?.message || "Export failed.");
-    }
+    runBackgroundTask({
+      title: `Exporting ${label}…`,
+      successMessage: `${label} exported successfully.`,
+      errorMessage: `Failed to export ${label}`,
+      dedupeKey: `export:${label}`,
+      task: handler
+    });
   }
 
   // Excel Importer State inside reports view
@@ -1147,56 +1149,69 @@ export function renderReportsView(container, state) {
               const ok = await ensureVaultUnlocked();
               if (!ok) return;
             }
-            confirmImportBtn.disabled = true;
-            try {
-              let imported = 0;
-              if (targetEntity === "ipoTransactions") {
-                const ipoByName = new Map();
-                for (const ipo of state.ipos) {
-                  if (ipo.ipoName) ipoByName.set(String(ipo.ipoName).trim().toLowerCase(), ipo.id);
-                  if (ipo.companyName) ipoByName.set(String(ipo.companyName).trim().toLowerCase(), ipo.id);
-                }
-                for (const row of previewResult.validRows) {
-                  const key = row.ipoName.trim().toLowerCase();
-                  let ipoId = ipoByName.get(key);
-                  if (!ipoId) {
-                    ipoId = await saveIpoMaster({
-                      companyName: row.ipoName,
-                      ipoName: row.ipoName,
-                      ipoType: "Mainboard",
-                      openDate: row.ipoSeedDate,
-                      closeDate: row.ipoSeedDate,
-                      priceBandMin: row.ipoSeedPrice,
-                      priceBandMax: row.ipoSeedPrice,
-                      lotSize: row.ipoSeedQty || 1,
-                      issueSize: ""
-                    });
-                    ipoByName.set(key, ipoId);
+            const rowsToImport = [...previewResult.validRows];
+            const entitySnapshot = targetEntity;
+            const entityLabel = IMPORT_SCHEMAS[entitySnapshot].label;
+            const issuesCount = previewResult.issues.length;
+            const iposSnapshot = [...state.ipos];
+
+            parsedWorkbook = null;
+            pastedCsvText = "";
+            previewResult = null;
+            renderImportWorkspace();
+
+            runBackgroundTask({
+              title: `Importing ${rowsToImport.length} ${entityLabel} record(s)…`,
+              successMessage: (count) => `Imported ${count} ${entityLabel} record(s) successfully.`,
+              errorMessage: `Failed to import ${entityLabel}`,
+              dedupeKey: `import:${entitySnapshot}`,
+              lockKey: needsVault ? "vault:write" : `import:${entitySnapshot}`,
+              task: async ({ updateProgress }) => {
+                let imported = 0;
+                const total = rowsToImport.length;
+                if (entitySnapshot === "ipoTransactions") {
+                  const ipoByName = new Map();
+                  for (const ipo of iposSnapshot) {
+                    if (ipo.ipoName) ipoByName.set(String(ipo.ipoName).trim().toLowerCase(), ipo.id);
+                    if (ipo.companyName) ipoByName.set(String(ipo.companyName).trim().toLowerCase(), ipo.id);
                   }
-                  await saveIpoTransaction({ ...row, ipoId });
-                  imported += 1;
+                  for (const row of rowsToImport) {
+                    updateProgress(`Importing ${entityLabel} (${imported + 1}/${total})…`);
+                    const key = row.ipoName.trim().toLowerCase();
+                    let ipoId = ipoByName.get(key);
+                    if (!ipoId) {
+                      ipoId = await saveIpoMaster({
+                        companyName: row.ipoName,
+                        ipoName: row.ipoName,
+                        ipoType: "Mainboard",
+                        openDate: row.ipoSeedDate,
+                        closeDate: row.ipoSeedDate,
+                        priceBandMin: row.ipoSeedPrice,
+                        priceBandMax: row.ipoSeedPrice,
+                        lotSize: row.ipoSeedQty || 1,
+                        issueSize: ""
+                      });
+                      ipoByName.set(key, ipoId);
+                    }
+                    await saveIpoTransaction({ ...row, ipoId });
+                    imported += 1;
+                  }
+                } else {
+                  const saveFn = importers[entitySnapshot] || saveIpoMaster;
+                  for (const row of rowsToImport) {
+                    updateProgress(`Importing ${entityLabel} (${imported + 1}/${total})…`);
+                    await saveFn(row);
+                    imported += 1;
+                  }
                 }
-              } else {
-                const saveFn = importers[targetEntity] || saveIpoMaster;
-                for (const row of previewResult.validRows) {
-                  await saveFn(row);
-                  imported += 1;
-                }
+                await recordAuditEvent({
+                  action: "EXCEL_IMPORT",
+                  entityType: entitySnapshot,
+                  summary: `Imported ${imported} ${entitySnapshot} record(s) from workbook (${issuesCount} skipped/errors).`
+                });
+                return imported;
               }
-              await recordAuditEvent({
-                action: "EXCEL_IMPORT",
-                entityType: targetEntity,
-                summary: `Imported ${imported} ${targetEntity} record(s) from workbook (${previewResult.issues.length} skipped/errors).`
-              });
-              showExportMsg("success", `Imported ${imported} new ${IMPORT_SCHEMAS[targetEntity].label} record(s). Existing records were preserved.`);
-              parsedWorkbook = null;
-              pastedCsvText = "";
-              previewResult = null;
-              renderImportWorkspace();
-            } catch (err) {
-              confirmImportBtn.disabled = false;
-              showExportMsg("error", err?.message || "Import failed.");
-            }
+            });
           }
         },
         createIcon("upload", 15),
@@ -1267,16 +1282,17 @@ export function renderReportsView(container, state) {
           {
             type: "button",
             class: "btn btn-secondary",
-            onClick: () =>
-              runExport(async () => {
-                const unmasked = unmaskedExportCheckbox.checked;
-                if (unmasked) {
-                  const ok = await ensureVaultUnlocked();
-                  if (!ok) throw new Error("Authorization cancelled.");
-                }
+            onClick: async () => {
+              const unmasked = unmaskedExportCheckbox.checked;
+              if (unmasked) {
+                const ok = await ensureVaultUnlocked();
+                if (!ok) return;
+              }
+              runExport("Customers Excel", async () => {
                 const rows = await buildCustomerExportRows(state.customers, unmasked);
                 await exportDatasetToExcel({ filenameBase: "equitty-customers", sheetName: "Customers", rows, sensitive: unmasked });
-              })
+              });
+            }
           },
           createIcon("download", 15),
           "Export Customers"
@@ -1286,16 +1302,17 @@ export function renderReportsView(container, state) {
           {
             type: "button",
             class: "btn btn-secondary",
-            onClick: () =>
-              runExport(async () => {
-                const unmasked = unmaskedExportCheckbox.checked;
-                if (unmasked) {
-                  const ok = await ensureVaultUnlocked();
-                  if (!ok) throw new Error("Authorization cancelled.");
-                }
+            onClick: async () => {
+              const unmasked = unmaskedExportCheckbox.checked;
+              if (unmasked) {
+                const ok = await ensureVaultUnlocked();
+                if (!ok) return;
+              }
+              runExport("Bank Accounts Excel", async () => {
                 const rows = await buildBankExportRows(state.bankAccounts, unmasked);
                 await exportDatasetToExcel({ filenameBase: "equitty-bank-accounts", sheetName: "Bank Accounts", rows, sensitive: unmasked });
-              })
+              });
+            }
           },
           createIcon("download", 15),
           "Export Bank Accounts"
@@ -1306,7 +1323,7 @@ export function renderReportsView(container, state) {
             type: "button",
             class: "btn btn-secondary",
             onClick: () =>
-              runExport(() =>
+              runExport("IPO Transactions Excel", () =>
                 exportDatasetToExcel({
                   filenameBase: "equitty-ipo-transactions",
                   sheetName: "IPO Transactions",
@@ -1338,7 +1355,7 @@ export function renderReportsView(container, state) {
             type: "button",
             class: "btn btn-secondary",
             onClick: () =>
-              runExport(() =>
+              runExport("Trading Ledgers Excel", () =>
                 exportDatasetToExcel({
                   filenameBase: "equitty-trading-ledgers",
                   sheetName: "Trading Ledger",
@@ -1355,7 +1372,7 @@ export function renderReportsView(container, state) {
             type: "button",
             class: "btn btn-secondary",
             onClick: () =>
-              runExport(() =>
+              runExport("Fixed Deposits Excel", () =>
                 exportDatasetToExcel({
                   filenameBase: "equitty-fixed-deposits",
                   sheetName: "Fixed Deposits",
@@ -1383,7 +1400,7 @@ export function renderReportsView(container, state) {
             type: "button",
             class: "btn btn-secondary",
             onClick: () =>
-              runExport(() =>
+              runExport("Mutual Funds Excel", () =>
                 exportDatasetToExcel({
                   filenameBase: "equitty-mutual-funds",
                   sheetName: "Mutual Funds",
@@ -1421,7 +1438,7 @@ export function renderReportsView(container, state) {
             type: "button",
             class: "btn btn-secondary btn-sm",
             onClick: () =>
-              runExport(() =>
+              runExport("Customer Summary Excel", () =>
                 exportDatasetToExcel({
                   filenameBase: "equitty-customer-financial-summary",
                   sheetName: "Customer Summary",
@@ -1482,7 +1499,7 @@ export function renderReportsView(container, state) {
               type: "button",
               class: "btn btn-secondary btn-sm",
               onClick: () =>
-                runExport(() =>
+                runExport("Date Transactions Excel", () =>
                   exportDatasetToExcel({
                     filenameBase: "equitty-date-wise-transactions",
                     sheetName: "Date Transactions",

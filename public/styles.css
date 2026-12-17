@@ -1853,6 +1853,173 @@
     text-decoration: underline;
   }
 
+  /* Floating Bottom-Right Background Task Dock */
+  .bg-task-dock {
+    position: fixed;
+    inset-block-start: auto;
+    inset-inline-start: auto;
+    inset-block-end: 1.25rem;
+    inset-inline-end: 1.25rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    inline-size: min(calc(100vw - 2rem), 360px);
+    max-block-size: min(65dvh, 420px);
+    overflow-y: auto;
+    pointer-events: none;
+    z-index: 1000;
+  }
+
+  .bg-task-dock[hidden] {
+    display: none;
+  }
+
+  .bg-task-dock[popover] {
+    overflow: visible;
+  }
+
+  .bg-task-list {
+    display: grid;
+    gap: 0.55rem;
+    justify-items: stretch;
+  }
+
+  .bg-task-summary {
+    pointer-events: auto;
+    justify-self: end;
+    padding: 0.25rem 0.65rem;
+    border-radius: 999px;
+    background-color: var(--color-primary);
+    color: var(--color-bg);
+    font-size: 0.74rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .bg-task-card {
+    pointer-events: auto;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.7rem;
+    padding: 0.75rem 0.875rem;
+    background-color: var(--color-bg);
+    border: 1px solid var(--color-border);
+    border-inline-start: 3.5px solid var(--color-secondary);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-modal);
+    animation: taskSlideIn 0.22s var(--ease-out) both;
+    transition:
+      border-color 0.2s ease,
+      background-color 0.2s ease,
+      transform 0.18s ease,
+      opacity 0.18s ease;
+  }
+
+  .bg-task-card.is-success {
+    border-inline-start-color: var(--color-success);
+    background-color: #FAFFFC;
+  }
+
+  .bg-task-card.is-error {
+    border-inline-start-color: var(--color-error);
+    background-color: #FFFAFA;
+  }
+
+  .bg-task-indicator {
+    display: grid;
+    place-items: center;
+    inline-size: 24px;
+    block-size: 24px;
+    flex-shrink: 0;
+    color: var(--color-secondary);
+  }
+
+  .bg-task-card.is-success .bg-task-indicator {
+    color: var(--color-success);
+    animation: taskPop 0.26s var(--ease-out) both;
+  }
+
+  .bg-task-card.is-error .bg-task-indicator {
+    color: var(--color-error);
+  }
+
+  .bg-task-spinner {
+    display: block;
+    inline-size: 18px;
+    block-size: 18px;
+    border-radius: 50%;
+    border: 2.25px solid rgba(53, 106, 230, 0.2);
+    border-top-color: var(--color-secondary);
+    border-right-color: var(--color-secondary);
+    animation: spin 0.7s linear infinite;
+  }
+
+  .bg-task-content {
+    min-inline-size: 0;
+    display: grid;
+    gap: 0.15rem;
+  }
+
+  .bg-task-title {
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--color-primary);
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .bg-task-detail {
+    font-size: 0.76rem;
+    color: var(--color-text-muted);
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .bg-task-card.is-error .bg-task-detail {
+    color: var(--color-error);
+  }
+
+  .bg-task-close {
+    display: inline-grid;
+    place-items: center;
+    inline-size: 28px;
+    block-size: 28px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-text-muted);
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease;
+  }
+
+  .bg-task-close:hover {
+    background-color: var(--color-surface);
+    color: var(--color-primary);
+  }
+
+  @media (max-width: 640px) {
+    .bg-task-dock {
+      inset-inline-start: 0.75rem;
+      inset-inline-end: 0.75rem;
+      inset-block-end: 0.75rem;
+      inline-size: auto;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .bg-task-card,
+    .bg-task-card.is-success .bg-task-indicator {
+      animation: none;
+    }
+
+    .bg-task-spinner {
+      animation-duration: 1.6s;
+    }
+  }
+
   .table-subtext {
     font-size: 0.76rem;
     color: var(--color-text-muted);
@@ -2137,5 +2304,28 @@
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@keyframes taskSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes taskPop {
+  0% {
+    transform: scale(0.7);
+  }
+  60% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
   }
 }

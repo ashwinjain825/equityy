@@ -3,6 +3,7 @@
  */
 
 import { createIcon } from "/js/icons.js";
+import { runBackgroundTask } from "/js/services/background-tasks.js";
 import {
   checkVaultEmailVerificationStatus,
   clearVaultEmailChangeVerification,
@@ -20,6 +21,7 @@ import {
   getVaultStatus,
   isVaultUnlocked,
   lockVault,
+  unlockVault,
   warmVaultCacheForState
 } from "/js/services/crypto-vault.js";
 import { saveBrokeragePreferences } from "/js/services/portfolio-store.js";
@@ -249,27 +251,45 @@ export function openEditVaultPasswordModal(user, state, onSuccess) {
             showError("New vault passwords do not match.");
             return;
           }
-          submitBtn.disabled = true;
-          submitBtn.textContent = "Re-encrypting Vault…";
-          try {
-            await changeVaultPassphrase(user.uid, {
-              currentPassphrase: currentPass ? currentPass.input.value : "",
-              newPassphrase: newPass.input.value
-            });
-            clearVaultEmailChangeVerification();
-            await warmVaultCacheForState(state).catch(() => {});
-            await recordAuditEvent({
-              action: "VAULT_PASSPHRASE_CHANGED",
-              entityType: "vault",
-              summary: "Updated Encryption Vault password after email verification and re-encrypted records."
-            });
-            closeDialog("updated");
-            if (onSuccess) onSuccess();
-          } catch (err) {
-            submitBtn.disabled = false;
-            submitBtn.textContent = "Update Vault Password";
-            showError(err?.message || "Failed to update vault password.");
+
+          const currentPassphrase = currentPass ? currentPass.input.value : "";
+          const newPassphrase = newPass.input.value;
+
+          if (!isVaultUnlocked()) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = "Verifying password…";
+            try {
+              await unlockVault(user.uid, currentPassphrase);
+            } catch (err) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = "Update Vault Password";
+              showError(err?.message || "Incorrect current vault password.");
+              return;
+            }
           }
+
+          closeDialog("submitted");
+          runBackgroundTask({
+            title: "Updating vault password & re-encrypting records…",
+            successMessage: "Vault password updated and all encrypted records re-encrypted.",
+            errorMessage: "Failed to update vault password",
+            dedupeKey: "vault:rekey",
+            lockKey: "vault:write",
+            task: async () => {
+              await changeVaultPassphrase(user.uid, {
+                currentPassphrase,
+                newPassphrase
+              });
+              clearVaultEmailChangeVerification();
+              await warmVaultCacheForState(state).catch(() => {});
+              await recordAuditEvent({
+                action: "VAULT_PASSPHRASE_CHANGED",
+                entityType: "vault",
+                summary: "Updated Encryption Vault password after email verification and re-encrypted records."
+              });
+              if (onSuccess) onSuccess();
+            }
+          });
         });
 
         root.append(form);
@@ -351,21 +371,21 @@ export function renderSettingsView(
     "form",
     {
       class: "auth-form",
-      onSubmit: async (e) => {
+      onSubmit: (e) => {
         e.preventDefault();
-        savePrefsBtn.disabled = true;
-        try {
-          await saveBrokeragePreferences({
-            defaultBrokerageType: brokTypeF.querySelector("select").value,
-            defaultBrokerageValue: Number(brokValF.querySelector("input").value),
-            defaultOtherChargesRate: Number(otherRateF.querySelector("input").value)
-          });
-          showSettingsMsg("success", "Default brokerage calculation rules saved.");
-        } catch (err) {
-          showSettingsMsg("error", err?.message || "Failed to save preferences.");
-        } finally {
-          savePrefsBtn.disabled = false;
-        }
+        const payload = {
+          defaultBrokerageType: brokTypeF.querySelector("select").value,
+          defaultBrokerageValue: Number(brokValF.querySelector("input").value),
+          defaultOtherChargesRate: Number(otherRateF.querySelector("input").value)
+        };
+        runBackgroundTask({
+          title: "Saving brokerage rules…",
+          successMessage: "Default brokerage calculation rules saved.",
+          errorMessage: "Failed to save brokerage rules",
+          dedupeKey: "save:preferences",
+          retryable: true,
+          task: () => saveBrokeragePreferences(payload)
+        });
       }
     },
     el("div", { class: "form-grid-3" }, brokTypeF, brokValF, otherRateF),
@@ -403,9 +423,14 @@ export function renderSettingsView(
                 {
                   type: "button",
                   class: "btn btn-secondary btn-sm",
-                  onClick: async () => {
-                    await resendVerificationEmail();
-                    showSettingsMsg("success", "Verification link sent.");
+                  onClick: () => {
+                    runBackgroundTask({
+                      title: "Sending verification email…",
+                      successMessage: "Verification link sent to your email.",
+                      errorMessage: "Failed to send verification email",
+                      dedupeKey: "auth:verify-email",
+                      task: () => resendVerificationEmail()
+                    });
                   }
                 },
                 "Resend link"
@@ -541,15 +566,8 @@ export function renderSettingsView(
                   class: "btn btn-secondary",
                   onClick: () =>
                     openEditVaultPasswordModal(user, state, () => {
-                      renderSettingsView(container, state, user, profile, { onOpenEditProfile });
-                      const banner = container.querySelector(".alert-banner");
-                      if (banner) {
-                        banner.dataset.tone = "success";
-                        banner.replaceChildren(
-                          createIcon("check-circle", 17),
-                          el("span", {}, "Vault password updated and all encrypted records re-encrypted.")
-                        );
-                        banner.hidden = false;
+                      if (container.isConnected) {
+                        renderSettingsView(container, state, user, profile, { onOpenEditProfile });
                       }
                     })
                 },
@@ -589,7 +607,9 @@ export function renderSettingsView(
   if (vaultEmailVerifyResult?.verified && vault.configured) {
     if (onConsumeVaultEmailResult) onConsumeVaultEmailResult();
     openEditVaultPasswordModal(user, state, () => {
-      renderSettingsView(container, state, user, profile, { onOpenEditProfile });
+      if (container.isConnected) {
+        renderSettingsView(container, state, user, profile, { onOpenEditProfile });
+      }
     });
   } else if (vaultEmailVerifyResult && onConsumeVaultEmailResult) {
     onConsumeVaultEmailResult();

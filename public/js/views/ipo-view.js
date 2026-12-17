@@ -4,6 +4,7 @@
  */
 
 import { createIcon } from "/js/icons.js";
+import { runBackgroundTask } from "/js/services/background-tasks.js";
 import {
   calculateIpoPositionMetrics,
   computeApplicationPendingRefund,
@@ -81,34 +82,36 @@ function openIpoMasterModal(existing = null) {
       );
 
       const validate = bindFormValidation(form);
-      form.addEventListener("submit", async (e) => {
+      form.addEventListener("submit", (e) => {
         e.preventDefault();
         clearError();
         if (!validate()) return;
-        submitBtn.disabled = true;
-        try {
-          await saveIpoMaster(
-            {
-              companyName: companyF.querySelector("input").value,
-              ipoName: nameF.querySelector("input").value,
-              ipoType: typeF.querySelector("select").value,
-              lotSize: Number(lotF.querySelector("input").value),
-              priceBandMin: Number(minPriceF.querySelector("input").value),
-              priceBandMax: Number(maxPriceF.querySelector("input").value),
-              issueSize: issueSizeF.querySelector("input").value,
-              openDate: openDateF.querySelector("input").value,
-              closeDate: closeDateF.querySelector("input").value,
-              allotmentDate: allotDateF.querySelector("input").value,
-              listingDate: listDateF.querySelector("input").value,
-              notes: notesF.querySelector("textarea").value
-            },
-            existing
-          );
-          closeDialog("saved");
-        } catch (err) {
-          submitBtn.disabled = false;
-          showError(err?.message || "Failed to save IPO.");
-        }
+        const payload = {
+          companyName: companyF.querySelector("input").value,
+          ipoName: nameF.querySelector("input").value,
+          ipoType: typeF.querySelector("select").value,
+          lotSize: Number(lotF.querySelector("input").value),
+          priceBandMin: Number(minPriceF.querySelector("input").value),
+          priceBandMax: Number(maxPriceF.querySelector("input").value),
+          issueSize: issueSizeF.querySelector("input").value,
+          openDate: openDateF.querySelector("input").value,
+          closeDate: closeDateF.querySelector("input").value,
+          allotmentDate: allotDateF.querySelector("input").value,
+          listingDate: listDateF.querySelector("input").value,
+          notes: notesF.querySelector("textarea").value
+        };
+        const label = payload.ipoName.trim() || "IPO";
+        closeDialog("submitted");
+        runBackgroundTask({
+          title: existing ? `Updating ${label}…` : `Saving ${label}…`,
+          successMessage: existing
+            ? `IPO "${label}" updated successfully.`
+            : `IPO "${label}" created successfully.`,
+          errorMessage: `Failed to save IPO "${label}"`,
+          dedupeKey: existing?.id ? `save:ipo:${existing.id}` : "",
+          retryable: true,
+          task: () => saveIpoMaster(payload, existing)
+        });
       });
 
       return form;
@@ -218,38 +221,40 @@ function openIpoApplicationModal(state, existing = null) {
       );
 
       const validate = bindFormValidation(form);
-      form.addEventListener("submit", async (e) => {
+      form.addEventListener("submit", (e) => {
         e.preventDefault();
         clearError();
         if (!validate()) return;
-        submitBtn.disabled = true;
-        try {
-          await saveIpoApplication(
-            {
-              customerId: custSelect.value,
-              ipoId: ipoSelect.value,
-              bankAccountId: bankSelect.value,
-              tradingAccountId: tradingSelect.value,
-              applicationNumber: appNoF.querySelector("input").value,
-              applicationDate: appDateF.querySelector("input").value,
-              lotsApplied: Number(lotsInput.value),
-              appliedQuantity: Number(qtyInput.value),
-              appliedAmount: Number(amtInput.value),
-              mandateAmount: Number(mandateInput.value),
-              applicationStatus: statusF.querySelector("select").value,
-              allotmentStatus: allotStatusF.querySelector("select").value,
-              allottedQuantity: Number(allotQtyF.querySelector("input").value || 0),
-              allottedAmount: Number(allotAmtF.querySelector("input").value || 0),
-              refundAmount: Number(refundAmtF.querySelector("input").value || 0),
-              refundDate: refundDateF.querySelector("input").value
-            },
-            existing
-          );
-          closeDialog("saved");
-        } catch (err) {
-          submitBtn.disabled = false;
-          showError(err?.message || "Failed to save application.");
-        }
+        const payload = {
+          customerId: custSelect.value,
+          ipoId: ipoSelect.value,
+          bankAccountId: bankSelect.value,
+          tradingAccountId: tradingSelect.value,
+          applicationNumber: appNoF.querySelector("input").value,
+          applicationDate: appDateF.querySelector("input").value,
+          lotsApplied: Number(lotsInput.value),
+          appliedQuantity: Number(qtyInput.value),
+          appliedAmount: Number(amtInput.value),
+          mandateAmount: Number(mandateInput.value),
+          applicationStatus: statusF.querySelector("select").value,
+          allotmentStatus: allotStatusF.querySelector("select").value,
+          allottedQuantity: Number(allotQtyF.querySelector("input").value || 0),
+          allottedAmount: Number(allotAmtF.querySelector("input").value || 0),
+          refundAmount: Number(refundAmtF.querySelector("input").value || 0),
+          refundDate: refundDateF.querySelector("input").value
+        };
+        const appNo = payload.applicationNumber.trim() || "IPO application";
+        closeDialog("submitted");
+        runBackgroundTask({
+          title: existing ? `Updating application ${appNo}…` : `Submitting application ${appNo}…`,
+          successMessage: existing
+            ? `Application ${appNo} updated successfully.`
+            : `Application ${appNo} submitted successfully.`,
+          errorMessage: `Failed to save application ${appNo}`,
+          dedupeKey: existing?.id ? `save:ipoApp:${existing.id}` : "",
+          retryable: true,
+          task: () => saveIpoApplication(payload, existing)
+        });
       });
 
       return form;
@@ -372,34 +377,40 @@ export function openIpoTransactionModal(state, existing = null) {
       );
 
       const validate = bindFormValidation(form);
-      form.addEventListener("submit", async (e) => {
+      form.addEventListener("submit", (e) => {
         e.preventDefault();
         clearError();
         if (!validate()) return;
-        submitBtn.disabled = true;
-        try {
-          await saveIpoTransaction(
-            {
-              customerId: custSelect.value,
-              ipoId: ipoF.querySelector("select").value,
-              tradingAccountId: tradingSelect.value,
-              transactionType: typeSelect.value,
-              transactionDate: dateF.querySelector("input").value,
-              quantity: Number(qtyInput.value),
-              pricePerShare: Number(priceInput.value),
-              brokerage: Number(brokInput.value),
-              otherCharges: Number(chargesInput.value),
-              settlementStatus: settleF.querySelector("select").value,
-              postToLedger: postLedgerCheckbox.checked,
-              remarks: remarksF.querySelector("textarea").value
-            },
-            existing
-          );
-          closeDialog("saved");
-        } catch (err) {
-          submitBtn.disabled = false;
-          showError(err?.message || "Failed to save transaction.");
-        }
+        const payload = {
+          customerId: custSelect.value,
+          ipoId: ipoF.querySelector("select").value,
+          tradingAccountId: tradingSelect.value,
+          transactionType: typeSelect.value,
+          transactionDate: dateF.querySelector("input").value,
+          quantity: Number(qtyInput.value),
+          pricePerShare: Number(priceInput.value),
+          brokerage: Number(brokInput.value),
+          otherCharges: Number(chargesInput.value),
+          settlementStatus: settleF.querySelector("select").value,
+          postToLedger: postLedgerCheckbox.checked,
+          remarks: remarksF.querySelector("textarea").value
+        };
+        const lockKeys = [
+          existing?.tradingAccountId ? `tradingAccount:${existing.tradingAccountId}` : "",
+          payload.tradingAccountId ? `tradingAccount:${payload.tradingAccountId}` : ""
+        ].filter(Boolean);
+        closeDialog("submitted");
+        runBackgroundTask({
+          title: existing ? `Updating transaction ${existing.txCode}…` : "Recording IPO transaction…",
+          successMessage: existing
+            ? `Transaction ${existing.txCode} updated successfully.`
+            : "IPO transaction recorded successfully.",
+          errorMessage: existing ? `Failed to update ${existing.txCode}` : "Failed to record IPO transaction",
+          dedupeKey: existing?.id ? `save:ipoTx:${existing.id}` : "",
+          lockKeys,
+          retryable: true,
+          task: () => saveIpoTransaction(payload, existing)
+        });
       });
 
       return form;
@@ -463,29 +474,30 @@ export function openIpoRefundModal(state, existing = null) {
       );
 
       const validate = bindFormValidation(form);
-      form.addEventListener("submit", async (e) => {
+      form.addEventListener("submit", (e) => {
         e.preventDefault();
         clearError();
         if (!validate()) return;
-        submitBtn.disabled = true;
-        try {
-          await saveIpoRefund(
-            {
-              applicationId: appSelect.value,
-              bankAccountId: bankSelect.value,
-              refundAmount: Number(amtF.querySelector("input").value),
-              refundDate: dateF.querySelector("input").value,
-              referenceNumber: refNoF.querySelector("input").value,
-              refundStatus: statusF.querySelector("select").value,
-              notes: notesF.querySelector("textarea").value
-            },
-            existing
-          );
-          closeDialog("saved");
-        } catch (err) {
-          submitBtn.disabled = false;
-          showError(err?.message || "Failed to save refund.");
-        }
+        const payload = {
+          applicationId: appSelect.value,
+          bankAccountId: bankSelect.value,
+          refundAmount: Number(amtF.querySelector("input").value),
+          refundDate: dateF.querySelector("input").value,
+          referenceNumber: refNoF.querySelector("input").value,
+          refundStatus: statusF.querySelector("select").value,
+          notes: notesF.querySelector("textarea").value
+        };
+        closeDialog("submitted");
+        runBackgroundTask({
+          title: existing ? "Updating IPO refund…" : "Recording IPO refund…",
+          successMessage: existing
+            ? "IPO refund updated successfully."
+            : "IPO refund recorded successfully.",
+          errorMessage: "Failed to save IPO refund",
+          dedupeKey: existing?.id ? `save:ipoRefund:${existing.id}` : "",
+          retryable: true,
+          task: () => saveIpoRefund(payload, existing)
+        });
       });
 
       return form;
@@ -674,8 +686,16 @@ export function renderIpoView(container, state) {
                             title: `Delete IPO transaction ${r.txCode}?`,
                             message: `Permanently delete ${r.transactionType} transaction ${r.txCode} for ${r.ipoName} (${r.customerName})?${r.postToLedger ? " Any linked trading ledger entry will also be removed and account balance recalculated." : ""}`,
                             confirmLabel: "Delete Transaction",
-                            onConfirm: async () => {
-                              await deleteIpoTransaction(r);
+                            onConfirm: () => {
+                              runBackgroundTask({
+                                title: `Deleting transaction ${r.txCode}…`,
+                                successMessage: `Transaction ${r.txCode} deleted successfully.`,
+                                errorMessage: `Failed to delete ${r.txCode}`,
+                                dedupeKey: `delete:ipoTx:${r.id}`,
+                                lockKey: r.tradingAccountId ? `tradingAccount:${r.tradingAccountId}` : "",
+                                retryable: true,
+                                task: () => deleteIpoTransaction(r)
+                              });
                             }
                           })
                       },
@@ -771,8 +791,15 @@ export function renderIpoView(container, state) {
                             title: `Delete IPO refund for ${r.ipoName}?`,
                             message: `Permanently delete refund of ${formatInr(r.refundAmount)} for ${r.customerName}?`,
                             confirmLabel: "Delete Refund",
-                            onConfirm: async () => {
-                              await deleteIpoRefund(r);
+                            onConfirm: () => {
+                              runBackgroundTask({
+                                title: `Deleting IPO refund (${r.ipoName})…`,
+                                successMessage: "IPO refund deleted successfully.",
+                                errorMessage: "Failed to delete IPO refund",
+                                dedupeKey: `delete:ipoRefund:${r.id}`,
+                                retryable: true,
+                                task: () => deleteIpoRefund(r)
+                              });
                             }
                           })
                       },

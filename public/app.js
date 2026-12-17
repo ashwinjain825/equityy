@@ -80,6 +80,8 @@ import { renderTradingView } from "/js/views/trading-view.js";
 import { renderTransactionsView } from "/js/views/transactions-view.js";
 import { renderPasswordsView } from "/js/views/passwords-view.js";
 import { renderAdminView } from "/js/views/admin-view.js";
+import { initBackgroundTaskDock } from "/js/views/task-dock.js";
+import { runBackgroundTask } from "/js/services/background-tasks.js";
 
 const appState = {
   ready: false,
@@ -160,6 +162,7 @@ const editSubmitBtn = document.getElementById("edit-submit-btn");
 hydrateStaticIcons();
 initPasswordToggles();
 initDialogs();
+initBackgroundTaskDock();
 
 setFieldCustomValidator(setupPhotoUrlInput, (val) =>
   isValidHttpsUrl(val) ? "" : "Enter a valid image URL starting with https://."
@@ -662,25 +665,31 @@ async function handleSignOut() {
 setupSignOutBtn.addEventListener("click", handleSignOut);
 dashSignOutBtn.addEventListener("click", handleSignOut);
 
-editForm.addEventListener("submit", async (event) => {
+editForm.addEventListener("submit", (event) => {
   event.preventDefault();
   clearBanner(editBanner);
   if (!appState.user || !validateEditForm()) return;
 
-  setButtonLoading(editSubmitBtn, true, "Saving…");
-  try {
-    await updateEditableProfile(appState.user, {
-      displayName: editDisplayNameInput.value.trim(),
-      photoURL: editPhotoUrlInput.value.trim(),
-      timezone: editTimezoneInput.value.trim()
-    });
-    editDialog.close("saved");
-    renderWorkspaceOutlet();
-  } catch (err) {
-    showBanner(editBanner, "error", getFirestoreErrorMessage(err, err.message));
-  } finally {
-    setButtonLoading(editSubmitBtn, false);
-  }
+  const userSnapshot = appState.user;
+  const updates = {
+    displayName: editDisplayNameInput.value.trim(),
+    photoURL: editPhotoUrlInput.value.trim(),
+    timezone: editTimezoneInput.value.trim()
+  };
+  editDialog.close("submitted");
+  runBackgroundTask({
+    title: "Updating user profile…",
+    successMessage: "Profile updated successfully.",
+    errorMessage: "Failed to update profile",
+    dedupeKey: `save:profile:${userSnapshot.uid}`,
+    retryable: true,
+    task: async () => {
+      await updateEditableProfile(userSnapshot, updates);
+      if (isWorkspaceRoute(appState.currentRoute)) {
+        renderWorkspaceOutlet();
+      }
+    }
+  });
 });
 
 // Guard localhost access using temporary dev-config.js toggle

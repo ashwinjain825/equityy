@@ -6,6 +6,7 @@
 
 import { createIcon } from "/js/icons.js";
 import { recordAuditEvent } from "/js/services/audit-service.js";
+import { runBackgroundTask } from "/js/services/background-tasks.js";
 import {
   decryptSensitiveValue,
   getCachedDecryptedValue,
@@ -207,7 +208,7 @@ async function openCustomerModal(existing = null) {
         clearError();
         if (!validate()) return;
 
-        const hasSensitiveInput = aadhaarInput.value.trim() || panInput.value.trim();
+        const hasSensitiveInput = Boolean(aadhaarInput.value.trim() || panInput.value.trim());
         if (hasSensitiveInput) {
           const unlocked = await ensureVaultUnlocked();
           if (!unlocked) {
@@ -216,28 +217,34 @@ async function openCustomerModal(existing = null) {
           }
         }
 
-        submitBtn.disabled = true;
-        try {
-          await saveCustomer(
-            {
-              fullName: fullNameF.querySelector("input").value,
-              displayName: displayNameF.querySelector("input").value,
-              dateOfBirth: dobInput.value,
-              aadhaar: aadhaarInput.value,
-              pan: panInput.value,
-              mobile: mobileInput.value,
-              email: emailF.querySelector("input").value,
-              photoURL: photoInput.value,
-              address: addressF.querySelector("textarea").value,
-              notes: notesF.querySelector("textarea").value
-            },
-            existing
-          );
-          closeDialog("saved");
-        } catch (err) {
-          submitBtn.disabled = false;
-          showError(err?.message || "Could not save customer.");
-        }
+        const payload = {
+          fullName: fullNameF.querySelector("input").value,
+          displayName: displayNameF.querySelector("input").value,
+          dateOfBirth: dobInput.value,
+          aadhaar: aadhaarInput.value,
+          pan: panInput.value,
+          mobile: mobileInput.value,
+          email: emailF.querySelector("input").value,
+          photoURL: photoInput.value,
+          address: addressF.querySelector("textarea").value,
+          notes: notesF.querySelector("textarea").value
+        };
+        const label = payload.displayName.trim() || existing?.displayName || "customer";
+        closeDialog("submitted");
+        runBackgroundTask({
+          title: existing ? `Updating customer "${label}"…` : `Saving customer "${label}"…`,
+          successMessage: existing
+            ? `Customer "${label}" updated successfully.`
+            : `Customer "${label}" saved successfully.`,
+          errorMessage: existing ? `Failed to update "${label}"` : `Failed to save "${label}"`,
+          dedupeKey: existing?.id ? `save:customer:${existing.id}` : "",
+          lockKeys: [
+            ...(hasSensitiveInput ? ["vault:write"] : []),
+            ...(existing?.id ? [`customer:${existing.id}`] : [])
+          ],
+          retryable: true,
+          task: () => saveCustomer(payload, existing)
+        });
       });
 
       return form;
@@ -372,28 +379,31 @@ export async function openBankAccountModal(customerId, customers, existing = nul
           }
         }
 
-        submitBtn.disabled = true;
-        try {
-          await saveBankAccount(
-            {
-              customerId: custField.querySelector("select").value,
-              bankName: bankNameF.querySelector("input").value,
-              accountHolderName: holderF.querySelector("input").value,
-              accountNumber: acctInput.value,
-              ifscCode: ifscInput.value,
-              bankCustomerId: bankCustIdF.querySelector("input").value,
-              linkedMobile: mobileInput.value,
-              branchName: branchF.querySelector("input").value,
-              accountType: typeF.querySelector("select").value,
-              notes: notesF.querySelector("textarea").value
-            },
-            existing
-          );
-          closeDialog("saved");
-        } catch (err) {
-          submitBtn.disabled = false;
-          showError(err?.message || "Failed to save bank account.");
-        }
+        const payload = {
+          customerId: custField.querySelector("select").value,
+          bankName: bankNameF.querySelector("input").value,
+          accountHolderName: holderF.querySelector("input").value,
+          accountNumber: acctInput.value,
+          ifscCode: ifscInput.value,
+          bankCustomerId: bankCustIdF.querySelector("input").value,
+          linkedMobile: mobileInput.value,
+          branchName: branchF.querySelector("input").value,
+          accountType: typeF.querySelector("select").value,
+          notes: notesF.querySelector("textarea").value
+        };
+        const label = payload.bankName.trim() || "bank account";
+        closeDialog("submitted");
+        runBackgroundTask({
+          title: existing ? `Updating ${label}…` : `Saving ${label}…`,
+          successMessage: existing
+            ? `Bank account (${label}) updated successfully.`
+            : `Bank account (${label}) saved successfully.`,
+          errorMessage: `Failed to save ${label}`,
+          dedupeKey: existing?.id ? `save:bank:${existing.id}` : "",
+          lockKeys: ["vault:write", ...(existing?.id ? [`bank:${existing.id}`] : [])],
+          retryable: true,
+          task: () => saveBankAccount(payload, existing)
+        });
       });
 
       return form;
@@ -510,28 +520,31 @@ export function openTradingAccountModal(customerId, customers, existing = null) 
         e.preventDefault();
         clearError();
         if (!validate()) return;
-        submitBtn.disabled = true;
-        try {
-          await saveTradingAccount(
-            {
-              customerId: custField.querySelector("select").value,
-              brokerName: brokerF.querySelector("input").value,
-              tradingCode: codeF.querySelector("input").value,
-              dematNumber: dematF.querySelector("input").value,
-              depository: depositoryF.querySelector("select").value,
-              accountHolderName: holderF.querySelector("input").value,
-              linkedMobile: mobileF.querySelector("input").value,
-              linkedEmail: emailF.querySelector("input").value,
-              openingBalance: openingF ? Number(openingF.querySelector("input").value) : 0,
-              notes: notesF.querySelector("textarea").value
-            },
-            existing
-          );
-          closeDialog("saved");
-        } catch (err) {
-          submitBtn.disabled = false;
-          showError(err?.message || "Failed to save trading account.");
-        }
+        const payload = {
+          customerId: custField.querySelector("select").value,
+          brokerName: brokerF.querySelector("input").value,
+          tradingCode: codeF.querySelector("input").value,
+          dematNumber: dematF.querySelector("input").value,
+          depository: depositoryF.querySelector("select").value,
+          accountHolderName: holderF.querySelector("input").value,
+          linkedMobile: mobileF.querySelector("input").value,
+          linkedEmail: emailF.querySelector("input").value,
+          openingBalance: openingF ? Number(openingF.querySelector("input").value) : 0,
+          notes: notesF.querySelector("textarea").value
+        };
+        const label = payload.brokerName.trim() || "trading account";
+        closeDialog("submitted");
+        runBackgroundTask({
+          title: existing ? `Updating ${label}…` : `Creating ${label}…`,
+          successMessage: existing
+            ? `Trading account (${label}) updated successfully.`
+            : `Trading account (${label}) created successfully.`,
+          errorMessage: `Failed to save ${label}`,
+          dedupeKey: existing?.id ? `save:trading:${existing.id}` : "",
+          lockKey: existing?.id ? `tradingAccount:${existing.id}` : "",
+          retryable: true,
+          task: () => saveTradingAccount(payload, existing)
+        });
       });
 
       return form;
@@ -647,28 +660,30 @@ function openCardModal(customerId, customers, existing = null) {
         e.preventDefault();
         clearError();
         if (!validate()) return;
-        submitBtn.disabled = true;
-        try {
-          await saveCardMetadata(
-            {
-              customerId: custField.querySelector("select").value,
-              cardName: cardNameF.querySelector("input").value,
-              issuerBank: bankF.querySelector("input").value,
-              cardholderName: holderF.querySelector("input").value,
-              lastFourDigits: last4Input.value,
-              expiryMonth: Number(expMonthF.querySelector("input").value),
-              expiryYear: Number(expYearF.querySelector("input").value),
-              cardNetwork: netF.querySelector("select").value,
-              cardType: typeF.querySelector("select").value,
-              notes: notesF.querySelector("textarea").value
-            },
-            existing
-          );
-          closeDialog("saved");
-        } catch (err) {
-          submitBtn.disabled = false;
-          showError(err?.message || "Failed to save card metadata.");
-        }
+        const payload = {
+          customerId: custField.querySelector("select").value,
+          cardName: cardNameF.querySelector("input").value,
+          issuerBank: bankF.querySelector("input").value,
+          cardholderName: holderF.querySelector("input").value,
+          lastFourDigits: last4Input.value,
+          expiryMonth: Number(expMonthF.querySelector("input").value),
+          expiryYear: Number(expYearF.querySelector("input").value),
+          cardNetwork: netF.querySelector("select").value,
+          cardType: typeF.querySelector("select").value,
+          notes: notesF.querySelector("textarea").value
+        };
+        const label = payload.cardName.trim() || "card";
+        closeDialog("submitted");
+        runBackgroundTask({
+          title: existing ? `Updating ${label}…` : `Saving ${label}…`,
+          successMessage: existing
+            ? `Card "${label}" updated successfully.`
+            : `Card "${label}" saved successfully.`,
+          errorMessage: `Failed to save card "${label}"`,
+          dedupeKey: existing?.id ? `save:card:${existing.id}` : "",
+          retryable: true,
+          task: () => saveCardMetadata(payload, existing)
+        });
       });
 
       return form;
@@ -878,7 +893,7 @@ function renderCustomerDetail(container, customerId, state, navigate) {
                     "div",
                     { class: "table-actions" },
                     el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => openBankAccountModal(customer.id, state.customers, r) }, "Edit"),
-                    el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => toggleBankAccountArchive(r) }, r.status === "archived" ? "Restore" : "Archive")
+                    el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => runBackgroundTask({ title: `${r.status === "archived" ? "Restoring" : "Archiving"} ${r.bankName}…`, successMessage: `${r.bankName} ${r.status === "archived" ? "restored" : "archived"}.`, dedupeKey: `archive:bank:${r.id}`, retryable: true, task: () => toggleBankAccountArchive(r) }) }, r.status === "archived" ? "Restore" : "Archive")
                   )
               }
             ]
@@ -934,7 +949,7 @@ function renderCustomerDetail(container, customerId, state, navigate) {
                     { class: "table-actions" },
                     el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => navigate(ROUTES.TRADING_ACCOUNTS) }, "Ledger"),
                     el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => openTradingAccountModal(customer.id, state.customers, r) }, "Edit"),
-                    el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => toggleTradingAccountArchive(r) }, r.status === "archived" ? "Restore" : "Archive")
+                    el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => runBackgroundTask({ title: `${r.status === "archived" ? "Restoring" : "Archiving"} ${r.brokerName}…`, successMessage: `${r.brokerName} ${r.status === "archived" ? "restored" : "archived"}.`, dedupeKey: `archive:trading:${r.id}`, retryable: true, task: () => toggleTradingAccountArchive(r) }) }, r.status === "archived" ? "Restore" : "Archive")
                   )
               }
             ]
@@ -1074,7 +1089,18 @@ function renderCustomerDetail(container, customerId, state, navigate) {
         ),
         el(
           "button",
-          { type: "button", class: "btn btn-secondary", onClick: () => toggleCustomerArchive(customer) },
+          {
+            type: "button",
+            class: "btn btn-secondary",
+            onClick: () =>
+              runBackgroundTask({
+                title: `${customer.status === "archived" ? "Restoring" : "Archiving"} ${customer.displayName}…`,
+                successMessage: `Customer "${customer.displayName}" ${customer.status === "archived" ? "restored" : "archived"}.`,
+                dedupeKey: `archive:customer:${customer.id}`,
+                retryable: true,
+                task: () => toggleCustomerArchive(customer)
+              })
+          },
           createIcon("archive", 15),
           customer.status === "archived" ? "Restore" : "Archive"
         )
@@ -1211,7 +1237,14 @@ export function renderCustomersView(container, state, navigate, customerId = nul
                   {
                     type: "button",
                     class: "btn btn-ghost btn-sm",
-                    onClick: () => toggleCustomerArchive(r)
+                    onClick: () =>
+                      runBackgroundTask({
+                        title: `${r.status === "archived" ? "Restoring" : "Archiving"} ${r.displayName}…`,
+                        successMessage: `Customer "${r.displayName}" ${r.status === "archived" ? "restored" : "archived"}.`,
+                        dedupeKey: `archive:customer:${r.id}`,
+                        retryable: true,
+                        task: () => toggleCustomerArchive(r)
+                      })
                   },
                   r.status === "archived" ? "Restore" : "Archive"
                 ),
@@ -1230,8 +1263,16 @@ export function renderCustomersView(container, state, navigate, customerId = nul
                             ? `${r.displayName} has ${total} linked records (banks, trading accounts, IPOs, FDs, or MFs). Deleting will permanently remove this customer AND all ${total} linked records.`
                             : `Permanently delete ${r.displayName} (${r.customerCode})? This cannot be undone.`,
                         confirmLabel: total > 0 ? "Delete Customer & Linked Data" : "Delete Customer",
-                        onConfirm: async () => {
-                          await deleteCustomerSafely(r, { cascade: total > 0 });
+                        onConfirm: () => {
+                          runBackgroundTask({
+                            title: `Deleting customer "${r.displayName}"…`,
+                            successMessage: `Customer "${r.displayName}" deleted successfully.`,
+                            errorMessage: `Failed to delete "${r.displayName}"`,
+                            dedupeKey: `delete:customer:${r.id}`,
+                            lockKey: `customer:${r.id}`,
+                            retryable: true,
+                            task: () => deleteCustomerSafely(r, { cascade: total > 0 })
+                          });
                         }
                       });
                     }
