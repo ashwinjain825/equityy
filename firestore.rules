@@ -606,11 +606,11 @@ service cloud.firestore {
         data.ownerUid is string &&
         data.ownerUid == userId &&
         isStringInRange(data.ipoCode, 4, 30) &&
-        isStringInRange(data.companyName, 1, 120) &&
+        isBoundedString(data.companyName, 120) &&
         isStringInRange(data.ipoName, 1, 120) &&
         data.ipoType in ['Mainboard', 'SME'] &&
-        isValidCalendarDate(data.openDate) &&
-        isValidCalendarDate(data.closeDate) &&
+        isValidOptionalCalendarDate(data.openDate) &&
+        isValidOptionalCalendarDate(data.closeDate) &&
         isValidOptionalCalendarDate(data.allotmentDate) &&
         isValidOptionalCalendarDate(data.listingDate) &&
         data.priceBandMin is number &&
@@ -662,19 +662,19 @@ service cloud.firestore {
         data.ownerUid == userId &&
         isStringInRange(data.customerId, 1, 128) &&
         isStringInRange(data.customerName, 1, 100) &&
-        isStringInRange(data.bankAccountId, 1, 128) &&
-        isStringInRange(data.bankAccountLabel, 1, 150) &&
-        isStringInRange(data.tradingAccountId, 1, 128) &&
-        isStringInRange(data.tradingAccountLabel, 1, 150) &&
+        isBoundedString(data.bankAccountId, 128) &&
+        isBoundedString(data.bankAccountLabel, 150) &&
+        isBoundedString(data.tradingAccountId, 128) &&
+        isBoundedString(data.tradingAccountLabel, 150) &&
         isStringInRange(data.ipoId, 1, 128) &&
         isStringInRange(data.ipoName, 1, 120) &&
-        isStringInRange(data.applicationNumber, 1, 50) &&
-        isValidCalendarDate(data.applicationDate) &&
+        isBoundedString(data.applicationNumber, 50) &&
+        isValidOptionalCalendarDate(data.applicationDate) &&
         data.lotsApplied is int &&
-        data.lotsApplied >= 1 &&
+        data.lotsApplied >= 0 &&
         data.lotsApplied <= 1000000 &&
         data.appliedQuantity is int &&
-        data.appliedQuantity >= 1 &&
+        data.appliedQuantity >= 0 &&
         data.appliedQuantity <= 100000000 &&
         data.appliedAmount is number &&
         data.appliedAmount >= 0 &&
@@ -774,7 +774,7 @@ service cloud.firestore {
     }
 
     function isValidIpoRefund(data, userId) {
-      let allowedFields = [
+      let requiredFields = [
         'ownerUid',
         'customerId',
         'customerName',
@@ -792,18 +792,44 @@ service cloud.firestore {
         'createdAt',
         'updatedAt'
       ];
+      let allowedFields = [
+        'ownerUid',
+        'customerId',
+        'customerName',
+        'ipoId',
+        'ipoName',
+        'applicationId',
+        'applicationNumber',
+        'bankAccountId',
+        'bankAccountLabel',
+        'transactionId',
+        'txCode',
+        'grossAmount',
+        'chargesDeducted',
+        'refundAmount',
+        'refundDate',
+        'referenceNumber',
+        'refundStatus',
+        'notes',
+        'createdAt',
+        'updatedAt'
+      ];
       return hasOnlyAllowedFields(allowedFields) &&
-        hasRequiredFields(allowedFields) &&
+        hasRequiredFields(requiredFields) &&
         data.ownerUid is string &&
         data.ownerUid == userId &&
         isStringInRange(data.customerId, 1, 128) &&
         isStringInRange(data.customerName, 1, 100) &&
         isStringInRange(data.ipoId, 1, 128) &&
         isStringInRange(data.ipoName, 1, 120) &&
-        isStringInRange(data.applicationId, 1, 128) &&
-        isStringInRange(data.applicationNumber, 1, 50) &&
-        isStringInRange(data.bankAccountId, 1, 128) &&
-        isStringInRange(data.bankAccountLabel, 1, 150) &&
+        isBoundedString(data.applicationId, 128) &&
+        isBoundedString(data.applicationNumber, 50) &&
+        isBoundedString(data.bankAccountId, 128) &&
+        isBoundedString(data.bankAccountLabel, 150) &&
+        (!('transactionId' in data) || isBoundedString(data.transactionId, 128)) &&
+        (!('txCode' in data) || isBoundedString(data.txCode, 30)) &&
+        (!('grossAmount' in data) || (data.grossAmount is number && data.grossAmount >= 0 && data.grossAmount <= 1000000000000)) &&
+        (!('chargesDeducted' in data) || (data.chargesDeducted is number && data.chargesDeducted >= 0 && data.chargesDeducted <= 100000000)) &&
         data.refundAmount is number &&
         data.refundAmount > 0 &&
         data.refundAmount <= 1000000000000 &&
